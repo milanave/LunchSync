@@ -25,7 +25,7 @@ struct SettingsView: View {
     private let storage = Storage()
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             VStack{
                 List {
                    Section {

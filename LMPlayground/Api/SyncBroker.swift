@@ -8,6 +8,25 @@ import Foundation
 import SwiftData
 import SwiftUI
 
+/// Pinned to `@MainActor` as a whole type.
+///
+/// Every call site builds a broker over `ModelContainer.mainContext` — the
+/// same context SwiftUI hands views through `\.modelContext` and the same one
+/// `Wallet` (already `@MainActor`) holds. A `ModelContext` is not thread-safe:
+/// two threads touching one is a data race inside its registered-objects
+/// dictionary, which shows up as `EXC_BAD_ACCESS` deep in
+/// `ModelContext.save()` / `_registerObject` rather than at our call.
+///
+/// Before this, the class was non-isolated, so a `Task {}` started from a
+/// non-isolated caller (`MainView.refreshWalletTransactions` — `View` only
+/// isolates `body`, not the type's other methods) ran the whole sync on the
+/// cooperative pool while the main thread kept logging through `Wallet`.
+/// Crashes 076 and 077 are both exactly that: `Wallet.addLog` saving on
+/// thread 0 against `SyncBroker.addLog` inserting/saving off-main.
+///
+/// The `await` points here (FinanceKit queries, Lunch Money requests, rate
+/// limit sleeps) all suspend, so the main thread stays free between requests.
+@MainActor
 class SyncBroker {
     private let modelContext: ModelContext
     private var apiToken: String
@@ -26,6 +45,9 @@ class SyncBroker {
         }
         self.API = LunchMoneyServiceFactory.make(apiToken: apiToken)
         appleWallet = AppleWallet()
+        appleWallet.logHandler = { [weak self] message, level in
+            self?.addLog(message: message, level: level)
+        }
     }
 
     /// Rebuilds the API client from the current token and the API version
@@ -35,7 +57,26 @@ class SyncBroker {
     private func refreshAPIService() {
         API = LunchMoneyServiceFactory.make(apiToken: apiToken)
     }
-    
+
+    /// Key in the shared app-group defaults holding how many category mappings
+    /// the last sync run had to clear because Lunch Money would not accept
+    /// them. MainView shows a banner while this is above zero and resets it
+    /// once the user has been to the category screen.
+    static let invalidCategoryMappingCountKey = "invalid_category_mapping_count"
+
+    /// A 4xx from Lunch Money means the request itself is wrong, so the same
+    /// bytes get rejected on every attempt — retrying only burns the sync
+    /// window. A backlog of transactions carrying a category id LM rejects
+    /// used to cost three attempts and two 2s sleeps *each*, which meant a
+    /// couple of hundred rows could never drain before the run was killed.
+    /// 429 never reaches here (it is thrown as `RateLimitedError`); 408 and
+    /// 425 are transient despite being 4xx.
+    private static func isPermanentAPIError(_ error: Error) -> Bool {
+        let code = (error as NSError).code
+        guard (400..<500).contains(code) else { return false }
+        return code != 408 && code != 425 && code != 429
+    }
+
     public struct SafeSyncProgress {
         let current: Int
         let total: Int
@@ -268,7 +309,11 @@ class SyncBroker {
         } catch {
             addLog(prefix: prefix, message: "Sync failed with error: \(error.localizedDescription)", level: 1)
             if showAlert {
-                await addNotification(time: 0.1, title: "Sync Error", subtitle: "", body: "fetchTransactionsAndSync:\(autoImportTransactions) failed with error: \(error.localizedDescription)")
+                if let accessError = error as? WalletAccessError, accessError.access == .denied {
+                    await addNotification(time: 0.1, title: "Wallet Access Is Off", subtitle: "", body: "Lunch Sync can't read your Wallet transactions. Turn Wallet access back on for Lunch Sync in Settings.")
+                } else {
+                    await addNotification(time: 0.1, title: "Sync Error", subtitle: "", body: "fetchTransactionsAndSync:\(autoImportTransactions) failed with error: \(error.localizedDescription)")
+                }
             }
             throw error
         }
@@ -511,7 +556,94 @@ class SyncBroker {
         }
     }
     
+    /// Clears category mappings Lunch Money will not accept, before they can
+    /// fail a push.
+    ///
+    /// LM rejects a *category group* id on a transaction with a 400, and does
+    /// the same for an id that has since been deleted. Because the mapping is
+    /// stored locally, every affected transaction then fails on every run
+    /// forever, and a backlog of them starves the transactions queued behind.
+    /// So drop the category rather than the transaction: the row syncs
+    /// uncategorized (recoverable in LM, or by re-mapping here) instead of
+    /// being marked failed, and the mapping is cleared so new transactions
+    /// don't inherit it.
+    ///
+    /// Only ever runs when something is actually waiting to sync with a
+    /// category attached, and never destructive on failure: if the category
+    /// fetch throws, nothing is touched and the run proceeds as before.
+    private func sanitizeCategoryMappings() async {
+        // .never rows are included so a backlog an earlier build gave up on
+        // can be recovered once the bad mapping is gone.
+        let candidates = getTransactionsWithStatus([.pending, .never])
+            .filter { $0.lmCategoryIdForAPI != nil }
+        guard !candidates.isEmpty else { return }
+
+        let categories: [LMCategoryAPI]
+        do {
+            categories = try await API.getCategories()
+        } catch {
+            addLog(message: "could not verify category mappings (\(error.localizedDescription)), syncing them as-is", level: 2)
+            return
+        }
+        guard !categories.isEmpty else { return }
+
+        // Only leaf categories can be assigned to a transaction. Anything else
+        // — a group, or an id that no longer exists — is unusable.
+        let assignableIds = Set(categories.filter { $0.isGroup != true }.map { String($0.id) })
+        let groupIds = Set(categories.filter { $0.isGroup == true }.map { String($0.id) })
+        func reason(for id: String) -> String {
+            groupIds.contains(id) ? "is a category group" : "no longer exists in Lunch Money"
+        }
+
+        var clearedMappings = 0
+        let trnCategories = (try? modelContext.fetch(FetchDescriptor<TrnCategory>())) ?? []
+        for mapping in trnCategories {
+            let id = mapping.lm_id
+            guard !id.isEmpty, id != "0", !assignableIds.contains(id) else { continue }
+            addLog(message: "category mapping for MCC \(mapping.mcc) → \(mapping.lm_name) (\(id)) \(reason(for: id)), clearing it", level: 1)
+            mapping.clear_lm_category()
+            clearedMappings += 1
+        }
+
+        var clearedTransactions = 0
+        var requeued = 0
+        for transaction in candidates {
+            guard let id = transaction.lm_category_id, !assignableIds.contains(id) else { continue }
+            transaction.lm_category_id = ""
+            transaction.lm_category_name = ""
+            if transaction.sync == .never {
+                transaction.sync = .pending
+                transaction.addHistory(note: "Requeued after clearing category \(id), which \(reason(for: id))", source: logPrefix)
+                requeued += 1
+            } else {
+                transaction.addHistory(note: "Category \(id) \(reason(for: id)); syncing without a category", source: logPrefix)
+            }
+            clearedTransactions += 1
+        }
+
+        guard clearedMappings > 0 || clearedTransactions > 0 else { return }
+
+        try? modelContext.save()
+        addLog(message: "cleared \(clearedMappings) unusable category mapping\(clearedMappings == 1 ? "" : "s") and dropped the category from \(clearedTransactions) transaction\(clearedTransactions == 1 ? "" : "s") (\(requeued) requeued after previously failing)", level: 1)
+
+        if clearedMappings > 0 {
+            let defaults = UserDefaults(suiteName: LMAPIVersion.appGroupSuiteName) ?? .standard
+            defaults.set(clearedMappings, forKey: Self.invalidCategoryMappingCountKey)
+        }
+    }
+
     func syncTransactions(progressCallback: @escaping (SafeSyncProgress) -> Void) async throws {
+        // One API version per run: the client and the settings snapshot are
+        // taken together here, so a settings change mid-run has no effect.
+        refreshAPIService()
+        let runStart = Date()
+        let requestsBefore = API.requestCount
+
+        // Drop category mappings LM won't accept before they can fail a push.
+        // This can also requeue transactions an earlier run gave up on, so it
+        // has to run before the pending set is read.
+        await sanitizeCategoryMappings()
+
         let pendingTransactions = getTransactionsWithStatus(.pending)
         let total = pendingTransactions.count
         var current = 0
@@ -525,11 +657,6 @@ class SyncBroker {
 
         guard !pendingTransactions.isEmpty else { return }
 
-        // One API version per run: the client and the settings snapshot are
-        // taken together here, so a settings change mid-run has no effect.
-        refreshAPIService()
-        let runStart = Date()
-        let requestsBefore = API.requestCount
         let settings = SyncSettings()
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd"
@@ -602,6 +729,7 @@ class SyncBroker {
         addLog(message: "syncing \(toCreate.count) new and \(toUpdate.count) changed transactions", level: 2)
 
         var needIdResolution: [Transaction] = []
+        var rejected = 0
         var finished = false
         defer {
             // One level-1 line per run so exported logs show what happened, even
@@ -610,7 +738,7 @@ class SyncBroker {
             let updated = toUpdate.filter { $0.local.sync == .complete }.count
             let failed = pendingTransactions.filter { $0.sync == .never }.count
             let requests = API.requestCount - requestsBefore
-            addLog(message: "sync run \(finished ? "complete" : "aborted"): \(created) created, \(updated) updated, \(failed) failed, \(needIdResolution.count) needed id resolution, \(requests) API requests, \(Self.elapsed(since: runStart))", level: 1)
+            addLog(message: "sync run \(finished ? "complete" : "aborted"): \(created) created, \(updated) updated, \(rejected) rejected by LM, \(failed) failed, \(needIdResolution.count) needed id resolution, \(requests) API requests, \(Self.elapsed(since: runStart))", level: 1)
         }
 
         // New transactions go up in batches (the API accepts up to 500 per call)
@@ -740,7 +868,7 @@ class SyncBroker {
 
         // Changed transactions that already exist in LM: v1 has no batch update,
         // so these stay one PUT each, paced by the 429 handling above.
-        try await pushUpdates(
+        rejected = try await pushUpdates(
             toUpdate.map { (local: $0.local, remoteId: $0.remote.id, remoteAssetId: $0.remote.assetId) },
             applyRemoteAssetId: true,
             settings: settings,
@@ -786,6 +914,7 @@ class SyncBroker {
         addLog(message: "syncing \(toCreate.count) new (server-side external_id dedupe) and \(toUpdate.count) changed transactions", level: 2)
 
         var recovered = 0
+        var rejected = 0
         var finished = false
         defer {
             // One level-1 line per run so exported logs show what happened,
@@ -794,7 +923,7 @@ class SyncBroker {
             let updated = toUpdate.filter { $0.local.sync == .complete }.count
             let failed = pendingTransactions.filter { $0.sync == .never }.count
             let requests = API.requestCount - requestsBefore
-            addLog(message: "sync run \(finished ? "complete" : "aborted") (v2): \(created) synced, \(updated) updated, \(recovered) matched existing by external id, \(failed) failed, \(requests) API requests, \(Self.elapsed(since: runStart))", level: 1)
+            addLog(message: "sync run \(finished ? "complete" : "aborted") (v2): \(created) synced, \(updated) updated, \(recovered) matched existing by external id, \(rejected) rejected by LM, \(failed) failed, \(requests) API requests, \(Self.elapsed(since: runStart))", level: 1)
         }
 
         let batchCount = (toCreate.count + Self.createBatchSize - 1) / Self.createBatchSize
@@ -918,7 +1047,7 @@ class SyncBroker {
         // remoteAssetId is nil / applyRemoteAssetId false: unlike the v1 window
         // match there is no fetched remote row, and lm_account was already
         // stamped from the local account link.
-        try await pushUpdates(
+        rejected = try await pushUpdates(
             toUpdate + followUpUpdates,
             applyRemoteAssetId: false,
             settings: settings,
@@ -945,8 +1074,9 @@ class SyncBroker {
         startingCurrent: Int,
         total: Int,
         progressCallback: @escaping (SafeSyncProgress) -> Void
-    ) async throws {
+    ) async throws -> Int {
         var current = startingCurrent
+        var rejectedCount = 0
         if !updates.isEmpty {
             addLog(message: "pushing \(updates.count) individual updates (LM has no batch update endpoint)", level: 2)
         }
@@ -974,8 +1104,16 @@ class SyncBroker {
                     }
 
                     if let errors = result.errors {
+                        rejectedCount += 1
                         addLog(message: "syncTransaction, Failed to send transaction to LM for \(transaction.id), \(errors.joined(separator: ", "))", level: 2)
-                        // don't stop it from being re-synced this time
+                        // don't stop it from being re-synced this time, but
+                        // record why in the transaction's history (once, not
+                        // per run) so the pending row explains itself
+                        let note = "LM rejected update: \(errors.joined(separator: ", "))"
+                        let lastNote = transaction.histories?.max(by: { $0.date < $1.date })?.note
+                        if lastNote != note {
+                            transaction.addHistory(note: note, source: logPrefix)
+                        }
                     } else {
                         transaction.lm_id = String(remoteId)
                         if applyRemoteAssetId {
@@ -996,15 +1134,26 @@ class SyncBroker {
                     attempts += 1
                     print("Error in syncTransaction: \(error) with \(current) of \(total), retry \(attempts)")
 
-                    guard attempts < maxSyncAttempts else {
-                        addLog(message: "syncTransaction, error \(error) for \(transaction.id), giving up after \(maxSyncAttempts) attempts", level: 2)
+                    let permanent = Self.isPermanentAPIError(error)
+                    guard attempts < maxSyncAttempts, !permanent else {
+                        let why = permanent
+                            ? "rejected by LM, not retryable"
+                            : "giving up after \(maxSyncAttempts) attempts"
+                        addLog(message: "syncTransaction, error \(error) for \(transaction.id), \(why)", level: 2)
                         transaction.sync = .never
-                        transaction.addHistory(note: "Sync failed after \(maxSyncAttempts) attempts: \(error)", source: logPrefix)
+                        transaction.addHistory(
+                            note: permanent
+                                ? "LM rejected the update: \(error.localizedDescription)"
+                                : "Sync failed after \(maxSyncAttempts) attempts: \(error)",
+                            source: logPrefix
+                        )
 
                         progressCallback(SafeSyncProgress(
                             current: current,
                             total: total,
-                            status: "Failed \(current) of \(total) after \(maxSyncAttempts) attempts, skipping"
+                            status: permanent
+                                ? "Failed \(current) of \(total), skipping"
+                                : "Failed \(current) of \(total) after \(maxSyncAttempts) attempts, skipping"
                         ))
                         break
                     }
@@ -1029,6 +1178,7 @@ class SyncBroker {
                 status: "Completed \(current) of \(total)"
             ))
         }
+        return rejectedCount
     }
 
     /// Documented LM maximum number of transactions per insert request.
@@ -1187,10 +1337,19 @@ class SyncBroker {
                     throw error
                 } catch {
                     attempts += 1
-                    guard attempts < maxSyncAttempts else {
-                        addLog(message: "syncTransaction, error \(error) for \(transaction.id), giving up after \(maxSyncAttempts) attempts", level: 2)
+                    let permanent = Self.isPermanentAPIError(error)
+                    guard attempts < maxSyncAttempts, !permanent else {
+                        let why = permanent
+                            ? "rejected by LM, not retryable"
+                            : "giving up after \(maxSyncAttempts) attempts"
+                        addLog(message: "syncTransaction, error \(error) for \(transaction.id), \(why)", level: 2)
                         transaction.sync = .never
-                        transaction.addHistory(note: "Sync failed after \(maxSyncAttempts) attempts: \(error)", source: logPrefix)
+                        transaction.addHistory(
+                            note: permanent
+                                ? "LM rejected the transaction: \(error.localizedDescription)"
+                                : "Sync failed after \(maxSyncAttempts) attempts: \(error)",
+                            source: logPrefix
+                        )
                         failedCount += 1
                         break
                     }
@@ -1302,13 +1461,9 @@ class SyncBroker {
     /// `transactions` is the user-selected subset (typically a month range).
     /// `account` provides the FinanceKit account ID to query.
     ///
-    /// Pinned to `@MainActor` because the body mutates SwiftData `@Model` objects
-    /// and calls `modelContext.save()` after each `await`. Without this, the
-    /// continuation can resume off-main, SwiftData's ModelContext detaches from
-    /// the main queue, and we crash with a malloc double-free. The `await` points
-    /// (FinanceKit query, API.updateTransaction) still suspend cleanly so the UI
-    /// stays responsive between requests.
-    @MainActor
+    /// The body mutates SwiftData `@Model` objects and calls
+    /// `modelContext.save()` after each `await`, so its continuations must
+    /// resume on the main actor — covered now by the isolation on the type.
     public func syncMetadata(
         transactions: [Transaction],
         account: Account,

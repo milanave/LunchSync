@@ -305,8 +305,11 @@ struct CategorySelect: View {
             }
             
             let api = LunchMoneyServiceFactory.make(apiToken: apiToken)
-            let categoriesAPI = try await api.getCategories()
-            
+            // Category groups can't be assigned to transactions (the LM API
+            // rejects them), so they're excluded from the picker and from the
+            // valid-id set below, which clears any existing group mappings.
+            let categoriesAPI = try await api.getCategories().filter { $0.isGroup != true }
+
             // Clear existing categories
             let existingCategories = lmCategories
             for category in existingCategories {
@@ -353,8 +356,8 @@ struct CategorySelect: View {
                     errorMessage = "Failed to update category mappings: \(error.localizedDescription)"
                 }
             }
-            if clearedCount > 1 {
-                errorMessage = "\(clearedCount) categories no longer exists in LunchMoney, please review category mappings"
+            if clearedCount > 0 {
+                errorMessage = "\(clearedCount) mapping\(clearedCount == 1 ? "" : "s") pointed to a category that no longer exists or is a category group, please review category mappings"
             }
             
         } catch {

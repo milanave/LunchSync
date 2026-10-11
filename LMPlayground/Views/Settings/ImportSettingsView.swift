@@ -81,7 +81,7 @@ struct ImportSettingsView: View {
 }
 
 #Preview {
-    NavigationView {
+    NavigationStack {
         ImportSettingsView()
     }
 }

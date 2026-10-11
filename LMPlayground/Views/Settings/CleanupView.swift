@@ -96,7 +96,7 @@ struct CleanupView: View {
 }
 
 #Preview {
-    NavigationView {
+    NavigationStack {
         CleanupView()
     }
 }

@@ -48,7 +48,7 @@ struct ShortcutsView: View {
 }
 
 #Preview {
-    NavigationView {
+    NavigationStack {
         ShortcutsView()
     }
 }

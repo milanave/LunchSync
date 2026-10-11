@@ -27,7 +27,7 @@ struct InstructionsView: View {
 }
 
 #Preview {
-    NavigationView {
+    NavigationStack {
         InstructionsView()
     }
 }

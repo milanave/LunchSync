@@ -13,8 +13,93 @@ struct PreFetchedWalletData {
     let accounts: [Account]
 }
 
+/// What the app can currently do with FinanceKit. `requestAuth()` used to fold
+/// "data unavailable" and "the status call threw" into `.denied`, which made a
+/// real denial impossible to tell apart from a transient condition, so each
+/// gets its own case here.
+enum WalletAccess: String {
+    case authorized
+    case notDetermined
+    /// The user turned Wallet access off. `requestAuthorization()` won't prompt
+    /// again in this state; only Settings can turn it back on.
+    case denied
+    /// `FinanceStore.isDataAvailable` is false: the device is locked and data
+    /// protection is up, or FinanceKit isn't supported here. Usually transient.
+    case dataUnavailable
+    /// The authorization call itself threw.
+    case error
+}
+
+/// Thrown by the fetch paths when FinanceKit access isn't `.authorized`, so
+/// callers can tell a denial apart from an ordinary query failure.
+struct WalletAccessError: LocalizedError, CustomStringConvertible {
+    let access: WalletAccess
+    var detail: String? = nil
+
+    var errorDescription: String? {
+        switch access {
+        case .denied:
+            return "FinanceKit not authorized (denied): Wallet access for Lunch Sync is turned off in Settings"
+        case .notDetermined:
+            return "FinanceKit not authorized (notDetermined): Wallet access hasn't been granted yet"
+        case .dataUnavailable:
+            return "FinanceKit data not available, skipping fetch"
+        case .error:
+            return "FinanceKit authorization check failed: \(detail ?? "unknown error")"
+        case .authorized:
+            return "FinanceKit authorized"
+        }
+    }
+
+    // Callers log `\(error)`; make that read like the message, not the struct.
+    var description: String { errorDescription ?? access.rawValue }
+}
+
+/// Outcome of the most recent FinanceKit transaction fetch, kept in the shared
+/// app-group defaults so the app can show it after the background extension ran.
+/// "Last updated" reads this rather than the newest log line, which was also
+/// written by failed runs.
+enum WalletFetchStatus {
+    private static let successKey = "walletLastFetchSuccess"
+    private static let failureKey = "walletLastFetchFailure"
+    private static let failureReasonKey = "walletLastFetchFailureReason"
+
+    private static var defaults: UserDefaults {
+        UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync") ?? .standard
+    }
+
+    static var lastSuccess: Date? { defaults.object(forKey: successKey) as? Date }
+    static var lastFailure: Date? { defaults.object(forKey: failureKey) as? Date }
+    static var lastFailureReason: String? { defaults.string(forKey: failureReasonKey) }
+
+    /// The newest attempt failed: there is a failure and no success after it.
+    static var lastAttemptFailed: Bool {
+        guard let failure = lastFailure else { return false }
+        guard let success = lastSuccess else { return true }
+        return failure > success
+    }
+
+    static func recordSuccess(at date: Date = Date()) {
+        defaults.set(date, forKey: successKey)
+    }
+
+    static func recordFailure(_ reason: String, at date: Date = Date()) {
+        defaults.set(date, forKey: failureKey)
+        defaults.set(reason, forKey: failureReasonKey)
+    }
+}
+
 class AppleWallet{
  
+    /// Optional sink so callers that own a ModelContext (SyncBroker, the background
+    /// handler) can mirror diagnostics into the shareable in-app log.
+    var logHandler: ((String, Int) -> Void)?
+
+    private func log(_ message: String, level: Int = 2) {
+        print(message)
+        logHandler?(message, level)
+    }
+
     var authStatus: AuthorizationStatus = .notDetermined
     private var mccCodes: [MCCCode] = []
     var isSimulator: Bool = {
@@ -125,23 +210,40 @@ class AppleWallet{
                 let balance = try await fetchBalances(accountId: UUID(uuidString: acct.id.uuidString)!)
                 var balanceAmount: Decimal = 0
                 var accountBalanceDate: Date?
+                var balanceDetail = ""
 
                 switch balance.currentBalance {
                 case .availableAndBooked(let available, let booked):
-                    balanceAmount = (available.creditDebitIndicator == FinanceKit.CreditDebitIndicator.credit) ?
-                        booked.amount.amount : available.amount.amount
+                    // On a liability account `booked` is the amount owed and `available`
+                    // is available credit — pushing the latter to Lunch Money reports the
+                    // headroom as the balance. Decide from the account type, not from
+                    // creditDebitIndicator: that is a *sign* field ("increases a liability
+                    // or decreases an asset"), not an account-type field, and FinanceKit
+                    // has been observed reporting it inverted on balance data
+                    // (Apple DevForums 821902). One user's card flipped it mid-day on
+                    // 2026-08-14 and their LM balance jumped from 747.17 to 14,252.83 —
+                    // the two summing to their 15,000 credit limit.
+                    if acct.liabilityAccount != nil {
+                        balanceAmount = booked.amount.amount
+                    } else {
+                        balanceAmount = (available.creditDebitIndicator == FinanceKit.CreditDebitIndicator.credit) ?
+                            booked.amount.amount : available.amount.amount
+                    }
                     accountBalanceDate = booked.asOfDate
+                    balanceDetail = "case=availableAndBooked available=\(available.amount.amount) \(available.amount.currencyCode)(\(available.creditDebitIndicator)) booked=\(booked.amount.amount) \(booked.amount.currencyCode)(\(booked.creditDebitIndicator))"
                 case .available(let available):
                     balanceAmount = available.amount.amount
                     accountBalanceDate = available.asOfDate
+                    balanceDetail = "case=available available=\(available.amount.amount) \(available.amount.currencyCode)(\(available.creditDebitIndicator))"
                 case .booked(let booked):
                     balanceAmount = booked.amount.amount
                     accountBalanceDate = booked.asOfDate
+                    balanceDetail = "case=booked booked=\(booked.amount.amount) \(booked.amount.currencyCode)(\(booked.creditDebitIndicator))"
                 @unknown default:
-                    print("got some weird balance type")
+                    balanceDetail = "case=unknown"
                 }
 
-                print("getWalletAccounts: \(acct.displayName) \(acct.id) \(balanceAmount)")
+                log("balance \(acct.displayName) type=\(accountType) \(balanceDetail) chosen=\(balanceAmount)", level: 2)
                 
                 let newAccount = Account(
                     id: acct.id.uuidString,
@@ -221,25 +323,59 @@ class AppleWallet{
         return dataAvail
     }
     
-    func requestAuth() async -> AuthorizationStatus {
+    /// Current FinanceKit access without prompting. Safe to call from the
+    /// background extension and on every foreground.
+    func accessStatus() async -> WalletAccess {
+        await resolveAccess(prompting: false)
+    }
+
+    /// Like `accessStatus()`, but prompts while the status is `.notDetermined`.
+    /// Once the user has denied access this returns `.denied` without showing
+    /// anything, so a denial has to be fixed in Settings.
+    func requestAccess() async -> WalletAccess {
+        await resolveAccess(prompting: true)
+    }
+
+    private func resolveAccess(prompting: Bool) async -> WalletAccess {
         if isSimulator {
             return .authorized
         }
-        
+
+        // FinanceKit traps rather than throws when its store can't be opened,
+        // so check availability before asking it anything else.
+        guard dataAvailable() else {
+            print("FinanceKit data not available")
+            return .dataUnavailable
+        }
+
         do {
-            // Check if data is available first
-            if !dataAvailable() {
-                print("FinanceKit data not available")
-                return .denied
-            }
-            
-            let status = try await FinanceStore.shared.requestAuthorization()
+            let status = prompting
+                ? try await FinanceStore.shared.requestAuthorization()
+                : try await FinanceStore.shared.authorizationStatus()
             print("FinanceKit authorization status: \(status)")
-            return status
+            switch status {
+            case .authorized: return .authorized
+            case .denied: return .denied
+            case .notDetermined: return .notDetermined
+            @unknown default: return .error
+            }
         } catch {
             print("FinanceKit authorization request error: \(error.localizedDescription)")
-            return .denied
+            return .error
         }
+    }
+
+    /// Throws `WalletAccessError` unless access is `.authorized`. Records the
+    /// failure for "Last updated", except for `.dataUnavailable`: that's the
+    /// normal state for a delivery that arrives while the phone is locked, and
+    /// the next delivery after unlock picks the data up.
+    private func requireAccess(_ access: WalletAccess) throws {
+        guard access != .authorized else { return }
+        let error = WalletAccessError(access: access)
+        if access != .dataUnavailable {
+            WalletFetchStatus.recordFailure(error.description)
+        }
+        throw error
     }
     
     func fetchAccounts() async throws -> [FinanceKit.Account] {
@@ -395,6 +531,9 @@ class AppleWallet{
                 accounts: accounts
             )
             return pfwd
+        } catch let error as WalletAccessError {
+            // Pass through unwrapped so callers can tell a denial apart.
+            throw error
         } catch {
             print("getRecentTransactions failed to fetch transactions from FinanceStore: \(error.localizedDescription)")
             throw NSError(domain: "AppleWallet", code: -2, userInfo: [NSLocalizedDescriptionKey: "getRecentTransactions failed to fetch transactions from FinanceStore: \(error.localizedDescription)"])
@@ -422,23 +561,18 @@ class AppleWallet{
         // FinanceKit traps (rather than throws) if its internal store can't be
         // opened, e.g. shortly after unlock while data protection is still up,
         // so bail out before querying instead of crashing.
-        if !isSimulator {
-            guard dataAvailable() else {
-                throw NSError(domain: "AppleWallet", code: -3, userInfo: [NSLocalizedDescriptionKey: "getRecentTransactions: FinanceKit data not available, skipping fetch"])
-            }
-            let authStatus = try await FinanceStore.shared.authorizationStatus()
-            guard authStatus == .authorized else {
-                throw NSError(domain: "AppleWallet", code: -4, userInfo: [NSLocalizedDescriptionKey: "getRecentTransactions: FinanceKit not authorized (\(authStatus)), skipping fetch"])
-            }
-        }
+        // Non-prompting: this runs in the background extension.
+        try requireAccess(await accessStatus())
 
         print("Executing FinanceStore query for date range \(startDate) to \(endDate)")
         var transactions: [FinanceKit.Transaction]
         do {
             transactions = try await FinanceStore.shared.transactions(query: query)
             print("getRecentTransactions got \(transactions.count) transactions")
+            WalletFetchStatus.recordSuccess()
         } catch {
             print("getRecentTransactions failed to fetch transactions from FinanceStore: \(error.localizedDescription)")
+            WalletFetchStatus.recordFailure(error.localizedDescription)
             throw NSError(domain: "AppleWallet", code: -2, userInfo: [NSLocalizedDescriptionKey: "getRecentTransactions failed to fetch transactions from FinanceStore: \(error.localizedDescription)"])
         }
 
@@ -495,27 +629,15 @@ class AppleWallet{
     func refreshWalletTransactionsForAccounts(accounts:[Account], logPrefix: String="") async throws -> [Transaction] {
         print("refreshWalletTransactionsForAccounts called with \(accounts.count) accounts, isBackgroundExtension: \(isBackgroundExtension)")
         
-        // Check if we have authorization to access FinanceKit data
-        if !isSimulator {
-            // In background extension context, we might not need to request authorization again
-            // as the extension should inherit the authorization from the main app
-            if !isBackgroundExtension {
-                print("Requesting FinanceKit authorization in main app context")
-                let currentAuthStatus = await requestAuth()
-                guard currentAuthStatus == .authorized else {
-                    print("FinanceKit authorization not granted. Status: \(currentAuthStatus)")
-                    throw NSError(domain: "AppleWallet", code: -1, userInfo: [NSLocalizedDescriptionKey: "FinanceKit authorization not granted. Status: \(currentAuthStatus)"])
-                }
-            } else {
-                // For background extension, just check if data is available
-                print("Checking FinanceKit data availability in background extension context")
-                if !dataAvailable() {
-                    print("FinanceKit data not available in background extension")
-                    throw NSError(domain: "AppleWallet", code: -3, userInfo: [NSLocalizedDescriptionKey: "FinanceKit data not available in background extension"])
-                }
-                print("FinanceKit data is available in background extension")
-            }
+        // Check if we have authorization to access FinanceKit data. The
+        // extension inherits the app's authorization and has no UI to prompt
+        // with, so it only reads the status; the app may prompt while it's
+        // still undetermined.
+        let access = isBackgroundExtension ? await accessStatus() : await requestAccess()
+        if access != .authorized {
+            print("FinanceKit access not available. Status: \(access)")
         }
+        try requireAccess(access)
         
         // Convert all account string IDs to UUIDs, filtering out any invalid UUIDs
         let accountUUIDSet = Set(accounts.compactMap { UUID(uuidString: $0.id) })
@@ -552,7 +674,9 @@ class AppleWallet{
             print("refreshWalletTransactionsForAccounts got \(transactions.count) transactions (pre-filter) for date range")
         } catch {
             print("Failed to fetch transactions from FinanceStore: \(error.localizedDescription)")
-            
+            // Recorded up front; a successful retry below overwrites it.
+            WalletFetchStatus.recordFailure(error.localizedDescription)
+
             // If we're in a background extension and the error seems to be authorization-related, 
             // try to wait a bit and retry once
             if isBackgroundExtension {
@@ -570,7 +694,8 @@ class AppleWallet{
                 throw NSError(domain: "AppleWallet", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to fetch transactions from FinanceStore: \(error.localizedDescription)"])
             }
         }
-        
+        WalletFetchStatus.recordSuccess()
+
         // Filter the fetched transactions by the allowed accounts
         let filteredTransactions = transactions.filter { accountUUIDSet.contains($0.accountID) }
         print("Filtered[x] to \(filteredTransactions.count) transactions for \(accountUUIDSet.count) accounts")

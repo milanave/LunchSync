@@ -75,7 +75,7 @@ struct APIImportRulesView: View {
 }
 
 #Preview {
-	NavigationView {
+	NavigationStack {
 		APIImportRulesView()
 	}
 }

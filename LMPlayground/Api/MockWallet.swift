@@ -31,11 +31,12 @@ class MockWallet: Wallet {
     }
     
     override func getTransactionsWithStatus(_ status: Transaction.SyncStatus) -> [Transaction] {
-        return transactions.filter { $0.sync == status }
+        // Sorted newest-first to match the real Wallet fetch descriptor.
+        return transactions.filter { $0.sync == status }.sorted { $0.date > $1.date }
     }
     
     override func getTransactionsWithStatus(_ statuses: [Transaction.SyncStatus]) -> [Transaction] {
-        return transactions.filter { statuses.contains($0.sync) }
+        return transactions.filter { statuses.contains($0.sync) }.sorted { $0.date > $1.date }
     }
     
     override func getSyncedAccounts() -> [Account] {

@@ -22,7 +22,8 @@ struct TransactionListView: View {
     }
     
     private var filteredTransactions: [Transaction] {
-        var result = transactions.sorted(by: { $0.date > $1.date })
+        // Already sorted newest-first by the fetch descriptor in Wallet.getTransactionsWithStatus.
+        var result = transactions
         
         // Filter by selected status tab (if not "All")
         if selectedStatusFilter != "All",
@@ -30,57 +31,51 @@ struct TransactionListView: View {
             result = result.filter { $0.sync == status }
         }
         
-        // Filter by search text
-        if !searchText.isEmpty {
-            result = result.filter { transaction in
-                let payeeMatch = transaction.payee.localizedCaseInsensitiveContains(searchText)
-                let amountString = String(format: "%.2f", abs(transaction.amount))
-                let amountMatch = amountString.contains(searchText)
-                return payeeMatch || amountMatch
-            }
-        }
+        // Filter by search text — shared with TransactionSectionsView so both
+        // surfaces match the same way.
+        result = result.filter { $0.matchesSearch(searchText) }
         
         return result
     }
     
+    // No NavigationStack of its own: every call site pushes this from a
+    // surrounding stack, so an inner one only added a second nav bar.
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 0) {
-                if syncStatuses.count > 1 {
-                    Picker("Filter by status", selection: $selectedStatusFilter) {
-                        Text("All").tag("All")
-                        ForEach(syncStatuses, id: \.rawValue) { status in
-                            Text(status.rawValue.capitalized).tag(status.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .padding(.vertical, 8)
-                }
-                
-                if syncStatuses.count == 1 && syncStatuses.first == .never {
-                    Button(action: {
-                        transactions.forEach { transaction in
-                            wallet.setSyncStatus(newTrans: transaction, newStatus: .pending)
-                        }
-                        refreshTransactions()
-                        dismiss()
-                    }) {
-                        Text("Re-sync \(transactions.count) transactions")
-                            .padding()
-                            .frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 0) {
+            if syncStatuses.count > 1 {
+                Picker("Filter by status", selection: $selectedStatusFilter) {
+                    Text("All").tag("All")
+                    ForEach(syncStatuses, id: \.rawValue) { status in
+                        Text(status.rawValue.capitalized).tag(status.rawValue)
                     }
                 }
-                List {
-                    ForEach(filteredTransactions, id: \.id) { account in
-                        TransactionRowView(transaction: account, wallet: wallet)
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            }
+
+            if syncStatuses.count == 1 && syncStatuses.first == .never {
+                Button(action: {
+                    transactions.forEach { transaction in
+                        wallet.setSyncStatus(newTrans: transaction, newStatus: .pending)
                     }
+                    refreshTransactions()
+                    dismiss()
+                }) {
+                    Text("Re-sync \(transactions.count) transactions")
+                        .padding()
+                        .frame(maxWidth: .infinity)
                 }
             }
-            .searchable(text: $searchText, prompt: "Search by payee or amount")
-            .navigationTitle("\(filteredTransactions.count) Transactions")
-            .navigationBarTitleDisplayMode(.inline)
+            List {
+                ForEach(filteredTransactions, id: \.id) { account in
+                    TransactionRowView(transaction: account, wallet: wallet)
+                }
+            }
         }
+        .searchable(text: $searchText, prompt: "Search by payee or amount")
+        .navigationTitle("\(filteredTransactions.count) Transactions")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             refreshTransactions()
         }

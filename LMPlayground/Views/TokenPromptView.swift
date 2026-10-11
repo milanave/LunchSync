@@ -26,7 +26,7 @@ struct TokenPromptView: View {
     private let keychain = Keychain()
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Form {
                 Section {
                     VStack(alignment: .center, spacing: 12) {

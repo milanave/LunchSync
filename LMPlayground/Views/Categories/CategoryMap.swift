@@ -14,6 +14,7 @@ struct CategoryMap: View {
     @State private var errorMessage: String?
     @State private var successMessage: String?
     @Query private var allTransactions: [Transaction]
+    @Query private var lmCategories: [LMCategory]
     
     var body: some View {
         VStack(spacing: 0) {
@@ -146,6 +147,19 @@ struct CategoryMap: View {
     private func assignTransactionsAndResync() {
         guard !category.lm_id.isEmpty else {
             errorMessage = "No LunchMoney category assigned to this category"
+            return
+        }
+
+        // The picker only offers categories that can be assigned to a
+        // transaction, so an id missing from the local list is a category
+        // group or one that has since been deleted — LM rejects both with a
+        // 400. Stamping it here would poison every matching transaction and
+        // requeue them all to fail, so refuse the mapping instead. Skipped
+        // when the list has never been loaded, since then it proves nothing.
+        if !lmCategories.isEmpty && !lmCategories.contains(where: { $0.id == category.lm_id }) {
+            category.clear_lm_category()
+            try? modelContext.save()
+            errorMessage = "That Lunch Money category can't be assigned to transactions — it's a category group or no longer exists. Please pick a different one."
             return
         }
         

@@ -323,7 +323,8 @@ extension LunchMoneyAPIV2 {
             updatedAt: c.updatedAt ?? "",
             createdAt: c.createdAt ?? "",
             isIncome: c.isIncome ?? false,
-            groupId: c.groupId
+            groupId: c.groupId,
+            isGroup: c.isGroup
         )
     }
 

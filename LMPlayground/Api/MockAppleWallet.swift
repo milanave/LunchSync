@@ -42,7 +42,11 @@ class MockAppleWallet: AppleWallet {
         ]
     }
     
-    override func requestAuth() async -> AuthorizationStatus {
+    override func accessStatus() async -> WalletAccess {
+        return .authorized
+    }
+
+    override func requestAccess() async -> WalletAccess {
         return .authorized
     }
 }

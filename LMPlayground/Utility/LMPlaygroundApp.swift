@@ -65,14 +65,20 @@ struct CheckTransactionsIntent: AppIntent {
     
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        let container = (try? Persistence.makeContainer()) ?? (try! Persistence.makeLocalContainer())
-        let context = container.mainContext
-        let syncBroker = SyncBroker(context: context)
-        
-        let pendingCount = try await syncBroker.fetchTransactions(prefix: "SC", showAlert: true, skipSync: true) { progressMessage in
-            print("Check Transactions Progress: \(progressMessage)")
+        // `openAppWhenRun` is false, so this runs in the background with the
+        // same 0xdead10cc exposure as the silent-push path. The touch of
+        // `Persistence.shared` goes inside the assertion too: it is lazy, so on
+        // an intent that wakes a dead process it is what builds the CloudKit
+        // container and starts mirroring setup.
+        let pendingCount = try await withBackgroundAssertion("checkTransactionsIntent") {
+            let context = Persistence.shared.mainContext
+            let syncBroker = SyncBroker(context: context)
+
+            return try await syncBroker.fetchTransactions(prefix: "SC", showAlert: true, skipSync: true) { progressMessage in
+                print("Check Transactions Progress: \(progressMessage)")
+            }
         }
-        
+
         return .result(value: "Found \(pendingCount) new transactions")
     }
 }
@@ -86,14 +92,17 @@ struct SyncTransactionsIntent: AppIntent {
     
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        let container = (try? Persistence.makeContainer()) ?? (try! Persistence.makeLocalContainer())
-        let context = container.mainContext
-        let syncBroker = SyncBroker(context: context)
-        
-        _ = try await syncBroker.fetchTransactions(prefix: "SC", showAlert: true) { progressMessage in
-            print("Check Transactions Progress: \(progressMessage)")
+        // Background path, same as CheckTransactionsIntent: assertion first,
+        // container touch inside it.
+        _ = try await withBackgroundAssertion("syncTransactionsIntent") {
+            let context = Persistence.shared.mainContext
+            let syncBroker = SyncBroker(context: context)
+
+            return try await syncBroker.fetchTransactions(prefix: "SC", showAlert: true) { progressMessage in
+                print("Check Transactions Progress: \(progressMessage)")
+            }
         }
-                
+
         return .result(value: "Successfully synced transactions")
     }
 }
@@ -108,38 +117,47 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         print("Received silent notification in background: \(userInfo)")
-        
+
+        // This runs while the app is suspended-eligible, and the work below
+        // writes to the CloudKit-backed store in the shared app group. Without
+        // an assertion RunningBoard can suspend the process mid-write and kill
+        // it with 0xdead10cc.
+        let finish = OneShotCompletion(completionHandler)
+
         Task {
             do {
-                let container = (try? Persistence.makeContainer()) ?? (try! Persistence.makeLocalContainer())
-                let context = container.mainContext
-                let syncBroker = SyncBroker(context: context, logPrefix: "BN")
-                
-                /*
-                _ = try await syncBroker.fetchTransactions(
-                    prefix: "BN",
-                    showAlert: true
-                ) { progressMessage in
-                    print("Silent Notification Progress: \(progressMessage)")
+                try await withBackgroundAssertion("silentNotificationSync", onExpire: {
+                    // Out of time. Report in and hand the assertion back now:
+                    // the sync keeps running, but the process survives long
+                    // enough for it to unwind instead of being killed holding
+                    // the store's SQLite lock.
+                    print("Silent notification sync ran out of background time")
+                    finish(.newData)
+                }) {
+                    // Inside the assertion, not before it. `Persistence.shared`
+                    // is lazy, so on a wake that finds the process dead this
+                    // touch is what builds the CloudKit container and starts
+                    // mirroring setup — the most lock-heavy step on this path,
+                    // and the one in the 0xdead10cc stack.
+                    let context = Persistence.shared.mainContext
+                    let syncBroker = SyncBroker(context: context, logPrefix: "BN")
+                    let appleWallet = AppleWallet()
+                    let preFetchedWalletData = try await appleWallet.getPreFetchedWalletData(logPrefix: "BN")
+                    _ = try await syncBroker.fetchTransactions(
+                        prefix: "BN",
+                        showAlert: true,
+                        progress: { progressMessage in
+                            //print("refreshWalletTransactions Progress: \(progressMessage)")
+                        },
+                        preFetchedWalletData: preFetchedWalletData
+                    )
                 }
-                */
-                
-                let appleWallet = AppleWallet()
-                let preFetchedWalletData = try await appleWallet.getPreFetchedWalletData(logPrefix: "BN")
-                _ = try await syncBroker.fetchTransactions(
-                    prefix: "BN",
-                    showAlert: true,
-                    progress: { progressMessage in
-                        //print("refreshWalletTransactions Progress: \(progressMessage)")
-                    },
-                    preFetchedWalletData: preFetchedWalletData
-                )
-                
-                //completionHandler(pendingCount > 0 ? .newData : .noData)
-                completionHandler(.newData) // send this all the time to try to get more executions
+
+                //finish(pendingCount > 0 ? .newData : .noData)
+                finish(.newData) // send this all the time to try to get more executions
             } catch {
                 print("Error processing silent notification: \(error)")
-                completionHandler(.failed)
+                finish(.failed)
             }
         }
     }
@@ -245,30 +263,20 @@ struct LMPlaygroundApp: App {
         }
     }
 
+    // `Persistence.shared` owns the CloudKit-vs-local fallback; this adds the
+    // one-time launch backfill, which stays on the launch path and off the
+    // background-wake and App Intent paths.
     var sharedModelContainer: ModelContainer = {
-        do {
-            let container = try Persistence.makeContainer()
-            Task { @MainActor in
-                runTrnCategorySetupOnce(context: container.mainContext)
-            }
-            return container
-        } catch {
-            // Fallback to local store if CloudKit/App Group is unavailable
-            do {
-                let container = try Persistence.makeLocalContainer()
-                Task { @MainActor in
-                    runTrnCategorySetupOnce(context: container.mainContext)
-                }
-                return container
-            } catch {
-                fatalError("Could not create ModelContainer: \(error)")
-            }
+        let container = Persistence.shared
+        Task { @MainActor in
+            runTrnCategorySetupOnce(context: container.mainContext)
         }
+        return container
     }()
 
     var body: some Scene {
         WindowGroup {
-            MainView(context: sharedModelContainer.mainContext, appDelegate: appDelegate)
+            RootContainerView(context: sharedModelContainer.mainContext, appDelegate: appDelegate)
                 .modelContainer(sharedModelContainer)
             /*
                 .onReceive(NotificationCenter.default.publisher(for: .pendingTransactionsChanged)) { notification in

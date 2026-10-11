@@ -168,16 +168,16 @@
 			<key>text-context</key>
 			<dict>
 				<key>focused</key>
-				<string>    /// Total HTTP requests issued by this instance, including retries.
+				<string>}
 </string>
 				<key>leading</key>
-				<string>    private let apiToken: String
-    private var debug: Bool = false
+				<string>        "Lunch Money API rate limit reached, retry in \(Int(retryAfter))s"
+    }
 </string>
 				<key>trailing</key>
-				<string>    /// SyncBroker diffs this across a run for its summary log line.
-    private(set) var requestCount = 0
-
+				<string>
+// MARK: LunchMoneyAPI
+class LunchMoneyAPI {
 </string>
 			</dict>
 			<key>type</key>

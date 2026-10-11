@@ -442,7 +442,8 @@ struct LMCategoryAPI: Decodable {
     let createdAt: String
     let isIncome: Bool
     let groupId: Int?
-    
+    let isGroup: Bool?
+
     private enum CodingKeys: String, CodingKey {
         case id
         case name
@@ -455,6 +456,7 @@ struct LMCategoryAPI: Decodable {
         case createdAt = "created_at"
         case isIncome = "is_income"
         case groupId = "group_id"
+        case isGroup = "is_group"
     }
 }
 

@@ -26,16 +26,24 @@ struct AccountSelectionView: View {
         self.onSave = onSave
         self.allowDismissal = allowDismissal
         self._viewModel = StateObject(wrappedValue: AccountSelectionViewModel(wallet: wallet))
-        
+
         if( Utility.isMockEnvironment() ){
-            _appleWallet = State(initialValue: MockAppleWallet())
+            let appleWallet = MockAppleWallet()
+            appleWallet.logHandler = { [weak wallet] message, level in
+                Task { @MainActor in wallet?.addLog(message: message, level: level) }
+            }
+            _appleWallet = State(initialValue: appleWallet)
         } else {
-            _appleWallet = State(initialValue: AppleWallet())
+            let appleWallet = AppleWallet()
+            appleWallet.logHandler = { [weak wallet] message, level in
+                Task { @MainActor in wallet?.addLog(message: message, level: level) }
+            }
+            _appleWallet = State(initialValue: appleWallet)
         }
     }
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Select Apple Wallet accounts to sync, and pair each with a Lunch Money asset.")
                     .foregroundStyle(.secondary)
@@ -197,14 +205,19 @@ class AccountSelectionViewModel: ObservableObject {
     
     init(wallet: Wallet) {
         self.wallet = wallet
+        // Wallet.addLog is main-actor isolated; AppleWallet calls this back from
+        // its own async context, so hop rather than assume the caller's actor.
+        appleWallet.logHandler = { [weak wallet] message, level in
+            Task { @MainActor in wallet?.addLog(message: message, level: level) }
+        }
         
         Task {
             do {
                 let isSimulator = await wallet.isSimulator
                 if(!isSimulator){
-                    let authStatus = await appleWallet.requestAuth()
-                    guard authStatus == .authorized else {
-                        print("Authorization denied")
+                    let access = await appleWallet.requestAccess()
+                    guard access == .authorized else {
+                        print("FinanceKit access not available: \(access)")
                         return
                     }
                 }

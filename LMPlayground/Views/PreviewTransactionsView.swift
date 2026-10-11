@@ -105,7 +105,7 @@ struct PreviewTransactionsView: View {
     }
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             List {
                 if selectedMonth != nil {
                     Section {

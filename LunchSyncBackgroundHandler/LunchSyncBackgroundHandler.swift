@@ -24,6 +24,12 @@ struct LunchSyncBackgroundHandlerExtension: BackgroundDeliveryExtension {
         //self.addLog(prefix: logPrefix, message: "LunchSyncBackgroundHandlerBGD init", level: 1)
     }
     
+    /// `@MainActor` for the same reason `SyncBroker` is: this method and
+    /// `addLog` both write to `container.mainContext`, and `SyncBroker` writes
+    /// to that same context while this runs. A `ModelContext` is not
+    /// thread-safe, so letting these resume on the cooperative pool races the
+    /// broker's inserts and saves inside SwiftData's own bookkeeping.
+    @MainActor
     func didReceiveData(for types: [FinanceStore.BackgroundDataType]) async {
         self.storage.setLastCheck()
         
@@ -31,6 +37,9 @@ struct LunchSyncBackgroundHandlerExtension: BackgroundDeliveryExtension {
             self.addLog(prefix: logPrefix, message: "didReceiveData starting", level: 1)
             let syncBroker = SyncBroker(context: modelContext, logPrefix: logPrefix)
             let appleWallet = AppleWallet()
+            appleWallet.logHandler = { message, level in
+                self.addLog(prefix: self.logPrefix, message: message, level: level)
+            }
             let preFetchedWalletData = try await appleWallet.getPreFetchedWalletData(logPrefix: logPrefix)
             self.addLog(prefix: logPrefix, message: "didReceiveData syncing", level: 1)
             let syncCount = try await syncBroker.fetchTransactions(
@@ -59,7 +68,7 @@ struct LunchSyncBackgroundHandlerExtension: BackgroundDeliveryExtension {
         self.storage.setLastTerminate()
     }
     
-    //@MainActor
+    @MainActor
     public func addLog(prefix: String, message: String, level: Int = 1) {
         do {
             let log = Log(message: "\(prefix): \(message)", level: level)

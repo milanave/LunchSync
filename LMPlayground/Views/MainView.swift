@@ -11,7 +11,10 @@ import InAppSupport
 
 struct MainView: View {
     @Environment(\.modelContext) private var modelContext
-    @StateObject private var wallet: Wallet
+    /// Owned by RootContainerView rather than created here, so the transactions
+    /// pane and MainView share one instance — and so it survives the size-class
+    /// change that rebuilds MainView when the device folds.
+    @ObservedObject var wallet: Wallet
     
     @State private var apiConnected = false
     @State private var showingTokenPrompt = false
@@ -19,6 +22,8 @@ struct MainView: View {
     @State private var isShowingAccountSelectionDialog = false
     @State private var apiToken = ""
     @State private var walletsConnected = 0
+    /// FinanceKit access as of the last check; nil until the first one.
+    @State private var walletAccess: WalletAccess?
     @State private var pendingCount = 0
     @State private var errorCount = 0
     @State private var completedCount = 0
@@ -37,7 +42,6 @@ struct MainView: View {
     @State private var syncProgress: SyncBroker.SafeSyncProgress?
     @State private var showingSyncProgress = false
     
-    @State private var lastUpdated = Date() //.addingTimeInterval(-10*60) //(-365 * 24 * 60 * 60)
 
     @AppStorage("enableBackgroundJob", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var enableBackgroundJob = false
     @AppStorage("autoImportTransactions", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var autoImportTransactions = false
@@ -45,6 +49,10 @@ struct MainView: View {
     @AppStorage("enableBackgroundDelivery", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var enableBackgroundDelivery = false
     @AppStorage("categorize_incoming", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var categorize_incoming = true
     @AppStorage("is_test_flight", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var is_test_flight = false
+    /// Set by SyncBroker when a run had to clear a category mapping LM would
+    /// not accept. Stays set until the user has been to the category screen,
+    /// so a later clean run can't retract the banner before it's been read.
+    @AppStorage(SyncBroker.invalidCategoryMappingCountKey, store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var invalidCategoryMappingCount = 0
     
     
     @State private var showingJobSheet = false
@@ -59,8 +67,6 @@ struct MainView: View {
 
     private let appDelegate: AppDelegate
 
-    @State private var timeUpdateTimer: Timer? = nil
-    @State private var timeUpdateTrigger = Date()
     @State private var refreshTrigger = UUID()
 
     @State private var isVerifyingToken = false
@@ -82,9 +88,23 @@ struct MainView: View {
         }
     }
 
-    init(context: ModelContext, appDelegate: AppDelegate) {
+    /// False only in the two-pane layout, where `TransactionSectionsView` covers
+    /// the same ground in the trailing pane. True everywhere else — folded, and
+    /// unfolded in portrait. Passed explicitly rather than derived from
+    /// `horizontalSizeClass`, because inside a ~433pt pane this subtree reports
+    /// compact and would draw the wrong conclusion.
+    private let showsTransactionsSection: Bool
+
+    init(
+        context: ModelContext,
+        appDelegate: AppDelegate,
+        wallet: Wallet,
+        showsTransactionsSection: Bool = true
+    ) {
         self.appDelegate = appDelegate
-        
+        self.showsTransactionsSection = showsTransactionsSection
+        _wallet = ObservedObject(wrappedValue: wallet)
+
         let keychain = Keychain()
         var initialToken = ""
         do{
@@ -92,15 +112,19 @@ struct MainView: View {
         } catch {
            initialToken = ""
         }
-        
+
         if( Utility.isMockEnvironment() ){
-            let wallet = MockWallet(context: context, apiToken: "mock-token")
-            _wallet = StateObject(wrappedValue: wallet)
-            _appleWallet = State(initialValue: MockAppleWallet())
+            let appleWallet = MockAppleWallet()
+            appleWallet.logHandler = { [weak wallet] message, level in
+                Task { @MainActor in wallet?.addLog(message: message, level: level) }
+            }
+            _appleWallet = State(initialValue: appleWallet)
         }else{
-            let wallet = Wallet(context: context, apiToken: initialToken)
-            _wallet = StateObject(wrappedValue: wallet)
-            _appleWallet = State(initialValue: AppleWallet())
+            let appleWallet = AppleWallet()
+            appleWallet.logHandler = { [weak wallet] message, level in
+                Task { @MainActor in wallet?.addLog(message: message, level: level) }
+            }
+            _appleWallet = State(initialValue: appleWallet)
         }
         
         _apiToken = State(initialValue: initialToken)
@@ -124,11 +148,16 @@ struct MainView: View {
         NavigationStack() {
             VStack {
                 List {
+                    if invalidCategoryMappingCount > 0 {
+                        invalidCategoryMappingSection()
+                    }
                     lunchMoneyApiSection()
                     if(apiConnected) {
                         appleWalletSection()
                         if(walletsConnected>0){
-                            transactionSyncSection()
+                            if showsTransactionsSection {
+                                transactionSyncSection()
+                            }
                             optionButtons()
                             //automateButtons()
                         }
@@ -137,6 +166,7 @@ struct MainView: View {
                 .refreshable {
                     //checkApiToken()
                     refreshView()
+                    await refreshWalletAccess()
                     //refreshWalletTransactions()
                     await setIsTestFlight()
                     await feedbackService.refresh()
@@ -149,71 +179,32 @@ struct MainView: View {
             }
             .task {
                 refreshView()
+                await refreshWalletAccess()
                 await feedbackService.refresh()
             }
             .navigationTitle("Lunch Sync")
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        // Snapshot before the sheet covers the screen, so the
-                        // composer can offer the screen the user was just on.
-                        FeedbackScreenSnapshot.shared.capture()
-                        showingHelpSheet = true
-                    } label: {
-                        // The dot is an overlay *on the symbol* rather than a
-                        // sibling in a ZStack: as a sibling the toolbar's glass
-                        // pass draws the symbol back over it and the dot reads
-                        // as if it were behind the icon.
-                        Image(systemName: "questionmark.bubble")
-                            .overlay(alignment: .topTrailing) {
-                                if feedbackService.unreadCount > 0 {
-                                    Circle()
-                                        .fill(Color.red)
-                                        .frame(width: 9, height: 9)
-                                        .offset(x: 4, y: -4)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                    }
-                    .accessibilityLabel(
-                        feedbackService.unreadCount > 0
-                            ? "Help & Feedback, \(feedbackService.unreadCount) unread"
-                            : "Help & Feedback"
-                    )
+                // The two badged items carry status, so they get a high
+                // visibility priority: on iPhone Duo the toolbar becomes a
+                // vertical bar and items overflow bottom-to-top, and the HIG
+                // asks for badged items to stay visible longest.
+                if #available(iOS 27.0, *) {
+                    ToolbarItem(placement: .primaryAction) { helpToolbarButton() }
+                        .visibilityPriority(.high)
+                } else {
+                    ToolbarItem(placement: .primaryAction) { helpToolbarButton() }
                 }
 
                 if(categorize_incoming){
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            showingCategorySheet = true
-                        } label: {
-                            // Same overlay-on-the-symbol treatment as the help
-                            // badge above, for the same reason.
-                            Image(systemName: "tag")
-                                .overlay(alignment: .topTrailing) {
-                                    if uncategorizedCount > 0 {
-                                        Text("\(uncategorizedCount)")
-                                            .font(.caption2)
-                                            .fontWeight(.bold)
-                                            .foregroundColor(.white)
-                                            .frame(minWidth: 16, minHeight: 16)
-                                            .background(Color.red)
-                                            .clipShape(Circle())
-                                            .offset(x: 8, y: -8)
-                                            .allowsHitTesting(false)
-                                    }
-                                }
-                        }
+                    if #available(iOS 27.0, *) {
+                        ToolbarItem(placement: .primaryAction) { categoryToolbarButton() }
+                            .visibilityPriority(.high)
+                    } else {
+                        ToolbarItem(placement: .primaryAction) { categoryToolbarButton() }
                     }
                 }
-                
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        showingSettingsSheet = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                }
+
+                ToolbarItem(placement: .primaryAction) { settingsToolbarButton() }
             }
             .sheet(isPresented: $showingJobSheet) {
                 backgroundSyncSheet()
@@ -235,6 +226,8 @@ struct MainView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
                 .onDisappear {
+                    // The user has seen the mappings; drop the banner.
+                    invalidCategoryMappingCount = 0
                     refreshTrigger = UUID()
                 }
             }
@@ -261,18 +254,13 @@ struct MainView: View {
         .onAppear {
             checkApiToken()
             checkAnnouncements()
-            timeUpdateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-                timeUpdateTrigger = Date()
-            }
-        }
-        .onDisappear {
-            timeUpdateTimer?.invalidate()
-            timeUpdateTimer = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             refreshView()
             setBackgroundDelivery(enabled: enableBackgroundDelivery)
             checkAnnouncements()
+            // Picks up the change when the user comes back from Settings.
+            Task { await refreshWalletAccess() }
             // Support replies land while we're backgrounded; the header dot is
             // only as fresh as the last list_conversations call, and .task
             // above runs once per view lifetime. Re-poll on every foreground.
@@ -475,6 +463,33 @@ struct MainView: View {
         }
     }
 
+    // MARK: invalidCategoryMappingSection
+    /// Shown after a sync run cleared a mapping that pointed at a category
+    /// group or a deleted category. Those transactions synced without a
+    /// category rather than failing, but the mapping needs a new target
+    /// before anything else lands in it.
+    private func invalidCategoryMappingSection() -> some View {
+        Section {
+            Button {
+                showingCategorySheet = true
+            } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(invalidCategoryMappingCount) category mapping\(invalidCategoryMappingCount == 1 ? "" : "s") cleared")
+                            .font(.headline)
+                            .foregroundColor(.primary)
+                        Text("Lunch Money won't accept a category group on a transaction. Those transactions synced without a category — tap to pick a new one.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
     // MARK: lunchMoneyApiSection
     private func lunchMoneyApiSection() -> some View {
         Section {
@@ -570,23 +585,145 @@ struct MainView: View {
                 }
             } label: {
                 HStack {
-                    Image(systemName: walletsConnected>0 ? "checkmark.rectangle.fill" : "rectangle.on.rectangle.slash.fill")
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(walletsConnected>0 ? .green : .red)
+                    if walletAccess == .denied {
+                        // Accounts are still selected, but nothing can be read
+                        // from them, so don't show the green check.
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Image(systemName: walletsConnected>0 ? "checkmark.rectangle.fill" : "rectangle.on.rectangle.slash.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(walletsConnected>0 ? .green : .red)
+                    }
                     VStack {
                         HStack {
-                            walletsConnected>0 ?
-                            Text("^[\(walletsConnected) Account](inflect:true) Connected"):
-                            Text("None Connected")
+                            if walletAccess == .denied {
+                                Text("^[\(walletsConnected) Account](inflect:true) Not Syncing")
+                            } else if walletsConnected>0 {
+                                Text("^[\(walletsConnected) Account](inflect:true) Connected")
+                            } else {
+                                Text("None Connected")
+                            }
                             Spacer()
                         }
                     }
                 }
             }
+
+            if walletAccess == .denied {
+                walletAccessDeniedRow()
+            }
         }
     }
+
+    /// Shown in the Wallet Accounts section while FinanceKit access is denied.
+    /// The only way back is Settings: `requestAuthorization()` doesn't prompt
+    /// again after a denial.
+    private func walletAccessDeniedRow() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Wallet Access Is Off", systemImage: "wallet.bifold")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            Text("Lunch Sync can't read your Apple Card, Apple Cash, or Savings transactions, so nothing new will sync to Lunch Money. iOS won't ask again, so turn Wallet access back on for Lunch Sync in Settings.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Text("Open Settings")
+            }
+            // Bordered so only the button is tappable, not the whole row.
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+        }
+        .padding(.vertical, 4)
+    }
     
+    // MARK: toolbar buttons
+    // Each of these uses a Label rather than a bare Image: the system needs a
+    // title to render the item in the vertical bar's overflow menu, where a
+    // symbol on its own has nothing to show.
+    private func helpToolbarButton() -> some View {
+        Button {
+            // Snapshot before the sheet covers the screen, so the
+            // composer can offer the screen the user was just on.
+            FeedbackScreenSnapshot.shared.capture()
+            showingHelpSheet = true
+        } label: {
+            Label {
+                Text("Help & Feedback")
+            } icon: {
+                // The dot is an overlay *on the symbol* rather than a
+                // sibling in a ZStack: as a sibling the toolbar's glass
+                // pass draws the symbol back over it and the dot reads
+                // as if it were behind the icon.
+                Image(systemName: "questionmark.bubble")
+                    .overlay(alignment: .topTrailing) {
+                        if feedbackService.unreadCount > 0 {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 9, height: 9)
+                                .offset(x: 4, y: -4)
+                                .allowsHitTesting(false)
+                        }
+                    }
+            }
+        }
+        .accessibilityLabel(
+            feedbackService.unreadCount > 0
+                ? "Help & Feedback, \(feedbackService.unreadCount) unread"
+                : "Help & Feedback"
+        )
+    }
+
+    private func categoryToolbarButton() -> some View {
+        Button {
+            showingCategorySheet = true
+        } label: {
+            Label {
+                Text("Wallet Categories")
+            } icon: {
+                // Same overlay-on-the-symbol treatment as the help
+                // badge above, for the same reason.
+                Image(systemName: "tag")
+                    .overlay(alignment: .topTrailing) {
+                        if uncategorizedCount > 0 {
+                            Text("\(uncategorizedCount)")
+                                .font(.caption2)
+                                .fontWeight(.bold)
+                                .foregroundColor(.white)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(Color.red)
+                                .clipShape(Circle())
+                                .offset(x: 8, y: -8)
+                                .allowsHitTesting(false)
+                        }
+                    }
+            }
+        }
+        .accessibilityLabel(
+            uncategorizedCount > 0
+                ? "Wallet Categories, \(uncategorizedCount) uncategorized"
+                : "Wallet Categories"
+        )
+    }
+
+    private func settingsToolbarButton() -> some View {
+        Button {
+            showingSettingsSheet = true
+        } label: {
+            Label("Settings", systemImage: "gearshape")
+        }
+    }
+
     // MARK: transactionSyncSection
+    // Shown whenever there's no trailing pane to hold it — folded, and unfolded
+    // in portrait. In unfolded landscape `TransactionSectionsView` covers the
+    // same ground in the pane, so this is suppressed to avoid duplicating it.
     private func transactionSyncSection() -> some View {
         Section{
             NavigationLink {
@@ -608,7 +745,7 @@ struct MainView: View {
                 }
             }
             .disabled(pendingCount == 0)
-            
+
             if(errorCount>0){
                 NavigationLink {
                     TransactionListView(wallet: wallet, syncStatus: .never)
@@ -653,24 +790,10 @@ struct MainView: View {
         } header: {
             Text("Transactions")
         } footer: {
-            NavigationLink {
-                LogListView(wallet: wallet)
-            } label: {
-                Text("Last updated: \(lastUpdated.formatted(.relative(presentation: .named))), \(niceDateFormat(lastUpdated))")
-                    .font(.subheadline)
-            }
-            .id(timeUpdateTrigger)
+            ActivityLogLink(wallet: wallet)
         }
     }
-    
-    private func niceDateFormat(_ date: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
-        } else {
-            return date.formatted(date: .numeric, time: .shortened)
-        }
-    }
+
     
     // MARK: optionButtons
     private func optionButtons() -> some View {
@@ -813,9 +936,13 @@ struct MainView: View {
     // MARK: refreshView
     private func refreshView(){
         //print("refreshView")
-        completedCount = wallet.getTransactionsWithStatus([.complete]).count
+        // Only the pending count is still read here — it drives the sync button
+        // and the progress total. The completed and error counts moved to
+        // TransactionSectionsView with the section that displayed them, so
+        // fetching them here would be two unbounded fetches for nothing.
         pendingCount = wallet.getTransactionsWithStatus(.pending).count
         errorCount = wallet.getTransactionsWithStatus(.never).count
+        completedCount = wallet.getTransactionsWithStatus([.complete, .skipped]).count
         walletsConnected = wallet.getSyncedAccounts().count
         
         // Count uncategorized TrnCategory objects
@@ -825,7 +952,6 @@ struct MainView: View {
         uncategorizedCount = (try? modelContext.fetch(fetchDescriptor).count) ?? 0
         
         updateBadgeCount()
-        updateLastUpdated()
     }
     
     private func setIsTestFlight() async{
@@ -906,7 +1032,14 @@ struct MainView: View {
             } catch {
                 print("Error: \(error)")
             }
+            await refreshWalletAccess()
         }
+    }
+
+    // MARK: refreshWalletAccess
+    private func refreshWalletAccess() async {
+        let access = await appleWallet.accessStatus()
+        await MainActor.run { walletAccess = access }
     }
 
     // MARK: utility functions
@@ -973,53 +1106,11 @@ struct MainView: View {
         refreshTrigger = UUID()
     }
     
-    private func updateLastUpdated() {
-        //print("updateLastUpdated()")
-        var descriptor = FetchDescriptor<Log>(
-            predicate: #Predicate<Log> { log in
-                log.level == 1
-            },
-            sortBy: [SortDescriptor(\.date, order: .reverse)]
-        )
-        descriptor.fetchLimit = 1
-        
-        if let mostRecentLog = try? modelContext.fetch(descriptor).first {
-            lastUpdated = mostRecentLog.date
-            //print("updateLastUpdated() got \(lastUpdated)")
-        } else {
-            lastUpdated = Date()
-            //print("updateLastUpdated() failed")
-        }
-    }
     
 }
 
-// MARK: background assertions
-// Sync and wallet refresh write to the CloudKit-backed store. If iOS suspends
-// the app while a write is in flight, RunningBoard kills it (0xdead10cc), so
-// hold a background task assertion for the duration of the work.
-@MainActor
-private func beginBackgroundAssertion(_ name: String) -> UIBackgroundTaskIdentifier {
-    UIApplication.shared.beginBackgroundTask(withName: name)
-}
-
-@MainActor
-private func endBackgroundAssertion(_ identifier: UIBackgroundTaskIdentifier) {
-    guard identifier != .invalid else { return }
-    UIApplication.shared.endBackgroundTask(identifier)
-}
-
-private func withBackgroundAssertion<T>(_ name: String, _ work: () async throws -> T) async throws -> T {
-    let identifier = await beginBackgroundAssertion(name)
-    do {
-        let result = try await work()
-        await endBackgroundAssertion(identifier)
-        return result
-    } catch {
-        await endBackgroundAssertion(identifier)
-        throw error
-    }
-}
+// Background assertions moved to Utility/BackgroundAssertion.swift so the
+// silent-push path in LMPlaygroundApp can share them.
 
 // MARK: preview
 #Preview {
@@ -1036,7 +1127,11 @@ private func withBackgroundAssertion<T>(_ name: String, _ work: () async throws 
     let container = try! ModelContainer(for: schema, configurations: config)
     let context = container.mainContext
     
-    MainView(context: context, appDelegate: AppDelegate())
-        .modelContainer(container)
+    MainView(
+        context: context,
+        appDelegate: AppDelegate(),
+        wallet: MockWallet(context: context, apiToken: "mock-token")
+    )
+    .modelContainer(container)
 }
 

@@ -377,7 +377,8 @@ class Wallet :ObservableObject {
         let fetchDescriptor = FetchDescriptor<Transaction>(
             predicate: #Predicate<Transaction> { transaction in
                 statusStrings.contains(transaction.syncStatus)
-            }
+            },
+            sortBy: [SortDescriptor(\.date, order: .reverse)]
         )
         
         do {

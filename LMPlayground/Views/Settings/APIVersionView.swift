@@ -54,7 +54,7 @@ struct APIVersionView: View {
 }
 
 #Preview {
-    NavigationView {
+    NavigationStack {
         APIVersionView()
     }
 }
