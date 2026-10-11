@@ -267,6 +267,10 @@ struct LMPlaygroundApp: App {
     // one-time launch backfill, which stays on the launch path and off the
     // background-wake and App Intent paths.
     var sharedModelContainer: ModelContainer = {
+        #if DEBUG
+        // In-memory and seeded; never touches the CloudKit-mirrored store.
+        if ScreenshotDemo.isActive { return ScreenshotDemo.makeContainer() }
+        #endif
         let container = Persistence.shared
         Task { @MainActor in
             runTrnCategorySetupOnce(context: container.mainContext)

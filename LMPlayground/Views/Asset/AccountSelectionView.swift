@@ -212,6 +212,9 @@ class AccountSelectionViewModel: ObservableObject {
         }
         
         Task {
+            // The simulator path below would add canned accounts on top of the
+            // seeded ones (ScreenshotDemo.swift).
+            if ScreenshotDemo.isActive { return }
             do {
                 let isSimulator = await wallet.isSimulator
                 if(!isSimulator){

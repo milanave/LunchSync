@@ -8,6 +8,8 @@ import SwiftData
 import FinanceKit
 import Combine
 
+// Under `-ScreenshotDemo` (ScreenshotDemo.swift) the data methods defer to the
+// seeded in-memory store instead of the canned arrays below.
 class MockWallet: Wallet {
     @Published var transactions: [Transaction] = []
     let context: ModelContext
@@ -31,15 +33,18 @@ class MockWallet: Wallet {
     }
     
     override func getTransactionsWithStatus(_ status: Transaction.SyncStatus) -> [Transaction] {
+        if ScreenshotDemo.isActive { return super.getTransactionsWithStatus(status) }
         // Sorted newest-first to match the real Wallet fetch descriptor.
         return transactions.filter { $0.sync == status }.sorted { $0.date > $1.date }
     }
     
     override func getTransactionsWithStatus(_ statuses: [Transaction.SyncStatus]) -> [Transaction] {
+        if ScreenshotDemo.isActive { return super.getTransactionsWithStatus(statuses) }
         return transactions.filter { statuses.contains($0.sync) }.sorted { $0.date > $1.date }
     }
     
     override func getSyncedAccounts() -> [Account] {
+        if ScreenshotDemo.isActive { return super.getSyncedAccounts() }
         return [
             Account(id: "1", name: "Mock Account 1", balance: 1000, lm_id: "", lm_name: ""),
             Account(id: "2", name: "Mock Account 2", balance: 2000, lm_id: "", lm_name: "")
@@ -50,6 +55,7 @@ class MockWallet: Wallet {
     
     @discardableResult
     override func replaceTransaction(newTrans: Transaction) -> Wallet.ReplaceOutcome {
+        if ScreenshotDemo.isActive { return super.replaceTransaction(newTrans: newTrans) }
         if let index = transactions.firstIndex(where: { $0.id == newTrans.id }) {
             transactions[index] = newTrans
             return .requeued
@@ -60,9 +66,11 @@ class MockWallet: Wallet {
     }
     
     override func getAPIAccountName() async throws -> String {
+        if ScreenshotDemo.isActive { return ScreenshotDemo.user.userName }
         return "Account Holder"
     }
     override func getAPIAccount() async throws -> User {
+        if ScreenshotDemo.isActive { return ScreenshotDemo.user }
         return User(userName: "Account Holder", userEmail: "test@test.com", userId: 1234, accountId: 1234, budgetName: "Test Budget", primaryCurrency: "usd", apiKeyLabel: "api_key_label")
     }
     
@@ -78,6 +86,7 @@ class MockWallet: Wallet {
     
     //override func addNotification(time: Double, title: String, subtitle: String, body: String) async {}
     override func getTrnCategories() -> [TrnCategory] {
+        if ScreenshotDemo.isActive { return super.getTrnCategories() }
         print("MOCK getTrnCategories")
         // Create sample LMCategory objects
         /*

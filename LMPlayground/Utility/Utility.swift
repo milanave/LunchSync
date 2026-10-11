@@ -65,12 +65,26 @@ struct Utility {
     public static func isMockEnvironment() -> Bool {
         let runState = self.getRunState()
         //if(runState == .canvas || runState == .simulator){
-        if(runState == .canvas){
+        if(runState == .canvas || isScreenshotDemo()){
             return true
         }
         return false
     }
-    
+
+    /// Launch argument that runs the app on fake data for App Store
+    /// screenshots (ScreenshotDemo.swift, app target only). Read here rather
+    /// than through ScreenshotDemo because this file is also compiled into the
+    /// background extension. Always false in Release builds.
+    public static let screenshotDemoFlag = "-ScreenshotDemo"
+
+    public static func isScreenshotDemo() -> Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains(screenshotDemoFlag)
+        #else
+        return false
+        #endif
+    }
+
     public static func addNotification(time: Double, title: String, subtitle: String, body: String) async {
         //print("addNotification \(title), \(body)")
         let center = UNUserNotificationCenter.current()
