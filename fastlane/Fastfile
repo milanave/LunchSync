@@ -4,6 +4,13 @@ XCODEPROJ = "LMPlayground.xcodeproj"
 SCHEME    = "LMPlayground"
 APP_BUNDLE_ID       = "com.littlebluebug.AppleCardSync"
 EXTENSION_BUNDLE_ID = "com.littlebluebug.AppleCardSync.LunchSyncBackgroundHandler"
+ARCHIVE_PATH        = File.expand_path("../build/LMPlayground.xcarchive", Dir.pwd)
+# Store-page assets. These MUST be absolute: fastlane chdirs to the project
+# folder before running an action, so a relative path resolves there, deliver
+# creates an empty folder, uploads nothing, and still reports success (learned
+# on Chilltacular). Screenshots are written by `node AppStore/render.mjs`.
+METADATA_PATH    = File.expand_path("metadata", Dir.pwd)
+SCREENSHOTS_PATH = File.expand_path("screenshots", Dir.pwd)
 
 platform :ios do
   before_all do
@@ -35,14 +42,58 @@ platform :ios do
     next_build = latest_testflight_build_number(app_identifier: APP_BUNDLE_ID) + 1
     increment_build_number(xcodeproj: XCODEPROJ, build_number: next_build)
 
-    build_app(
-      project: XCODEPROJ,
-      scheme: SCHEME,
-      configuration: "Release",
-      export_method: "app-store",
-      clean: true,
-      output_directory: "build",
-    )
+    # gym forces signingStyle to "manual" whenever a provisioningProfiles map is
+    # present — the 14:47 distribution log showed Xcode receiving
+    # "signingStyle":"manual" despite this lane asking for automatic. So the map
+    # is omitted entirely and profile resolution is left to Xcode.
+    export_options = {
+      signingStyle: "automatic",
+      teamID: "MF7QJ9TF5S",
+    }
+    # Resolution still needs credentials of its own: the same log recorded
+    # "Failed to find an account with App Store Connect access for team
+    # MF7QJ9TF5S" (no Xcode account is signed in for it). -allowProvisioningUpdates
+    # only permits the fetch; these three args are what authenticate it, reusing
+    # the same key before_all already uses.
+    export_xcargs = [
+      "-allowProvisioningUpdates",
+      "-authenticationKeyPath #{ENV.fetch('ASC_KEY_PATH')}",
+      "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')}",
+      "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')}",
+    ].join(" ")
+
+    if patch_os_stamp?(options)
+      build_app(
+        project: XCODEPROJ,
+        scheme: SCHEME,
+        configuration: "Release",
+        skip_package_ipa: true,
+        archive_path: ARCHIVE_PATH,
+        clean: true,
+      )
+      patch_build_machine_os!(ARCHIVE_PATH)
+      build_app(
+        project: XCODEPROJ,
+        scheme: SCHEME,
+        skip_build_archive: true,
+        archive_path: ARCHIVE_PATH,
+        export_method: "app-store",
+        export_options: export_options,
+        export_xcargs: export_xcargs,
+        output_directory: "build",
+      )
+    else
+      build_app(
+        project: XCODEPROJ,
+        scheme: SCHEME,
+        configuration: "Release",
+        export_method: "app-store",
+        export_options: export_options,
+        export_xcargs: export_xcargs,
+        clean: true,
+        output_directory: "build",
+      )
+    end
 
     upload_to_testflight(
       app_identifier: APP_BUNDLE_ID,
@@ -56,22 +107,56 @@ platform :ios do
     next_build = latest_testflight_build_number(app_identifier: APP_BUNDLE_ID) + 1
     increment_build_number(xcodeproj: XCODEPROJ, build_number: next_build)
 
-    build_app(
-      project: XCODEPROJ,
-      scheme: SCHEME,
-      configuration: "Release",
-      export_method: "app-store",
-      export_options: {
-        provisioningProfiles: {
-          APP_BUNDLE_ID       => "",
-          EXTENSION_BUNDLE_ID => "",
-        },
-        signingStyle: "automatic",
-        teamID: "MF7QJ9TF5S",
-      },
-      clean: true,
-      output_directory: "build",
-    )
+    # Same story as the beta lane: gym forces signingStyle to "manual" whenever a
+    # provisioningProfiles map is present, and the empty profile names then leave
+    # xcodebuild with nothing to sign with. The 2026-09-06 17:09 export failed with
+    # "LMPlayground.app requires a provisioning profile with the App Groups,
+    # FinanceKit, iCloud, and Push Notifications features" for exactly that reason.
+    # So the map is omitted and profile resolution is left to Xcode, authenticated
+    # with the same ASC key before_all uses.
+    export_options = {
+      signingStyle: "automatic",
+      teamID: "MF7QJ9TF5S",
+    }
+    export_xcargs = [
+      "-allowProvisioningUpdates",
+      "-authenticationKeyPath #{ENV.fetch('ASC_KEY_PATH')}",
+      "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')}",
+      "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')}",
+    ].join(" ")
+
+    if patch_os_stamp?(options)
+      build_app(
+        project: XCODEPROJ,
+        scheme: SCHEME,
+        configuration: "Release",
+        skip_package_ipa: true,
+        archive_path: ARCHIVE_PATH,
+        clean: true,
+      )
+      patch_build_machine_os!(ARCHIVE_PATH)
+      build_app(
+        project: XCODEPROJ,
+        scheme: SCHEME,
+        skip_build_archive: true,
+        archive_path: ARCHIVE_PATH,
+        export_method: "app-store",
+        export_options: export_options,
+        export_xcargs: export_xcargs,
+        output_directory: "build",
+      )
+    else
+      build_app(
+        project: XCODEPROJ,
+        scheme: SCHEME,
+        configuration: "Release",
+        export_method: "app-store",
+        export_options: export_options,
+        export_xcargs: export_xcargs,
+        clean: true,
+        output_directory: "build",
+      )
+    end
 
     upload_to_app_store(
       app_identifier: APP_BUNDLE_ID,
@@ -83,6 +168,54 @@ platform :ios do
       skip_screenshots: true,
       skip_binary_upload: false,
     )
+  end
+
+  desc "Submit an existing TestFlight build for App Store review (version:x.y.z build:N notes:\"...\" [auto_release:false])"
+  lane :promote do |options|
+    version = options[:version] || UI.user_error!("Pass version:x.y.z")
+    build   = options[:build]   || UI.user_error!("Pass build:N")
+    notes   = options[:notes]   || UI.user_error!("Pass notes:\"What's New text\"")
+
+    # No rebuild: this attaches a build that is already in TestFlight, creating
+    # the App Store version if needed. The store text in fastlane/metadata is
+    # uploaded too; screenshots are left alone (use store_page for those).
+    upload_to_app_store(
+      app_identifier: APP_BUNDLE_ID,
+      app_version: version.to_s,
+      build_number: build.to_s,
+      metadata_path: METADATA_PATH,
+      # Overrides metadata/en-US/release_notes.txt for this submission.
+      release_notes: { "en-US" => notes },
+      submit_for_review: true,
+      automatic_release: options[:auto_release].to_s != "false",
+      force: true,
+      precheck_include_in_app_purchases: false,
+      skip_binary_upload: true,
+      skip_screenshots: true,
+      skip_metadata: false,
+    )
+  end
+
+  desc "Upload the App Store product page: iPhone screenshots and store text."
+  desc "Finals come from `node AppStore/render.mjs` (see AppStore/README.md). Uploads only:"
+  desc "no binary, never submits for review. iPhone Duo screenshots are uploaded by hand."
+  lane :store_page do
+    upload_to_app_store(
+      app_identifier: APP_BUNDLE_ID,
+      metadata_path: METADATA_PATH,
+      screenshots_path: SCREENSHOTS_PATH,
+      skip_binary_upload: true,
+      skip_app_version_update: true,
+      # Replaces every screenshot set on the editable version, including the old
+      # 6.5" set. Duo sets uploaded by hand may be wiped too; check after.
+      overwrite_screenshots: true,
+      submit_for_review: false,
+      run_precheck_before_submit: false,
+      precheck_include_in_app_purchases: false,
+      force: true, # skip the interactive HTML-preview confirmation
+    )
+    dedupe_screenshots
+    UI.success("🖼 Store page uploaded. Add the Duo screenshots from AppStore/out/duo in App Store Connect.")
   end
 
   desc "Bump marketing version (pass type:patch|minor|major)"
@@ -116,4 +249,118 @@ platform :ios do
     UI.success("Marketing version #{versions.first} → #{new_version} (#{versions.size} config(s) updated)")
     new_version
   end
+end
+
+# ---------- screenshot dedupe ----------
+#
+# Collapses the duplicate screenshots deliver leaves behind on every upload.
+# Ported from ~/Dev/Upcoming/Upcoming/fastlane/Fastfile.
+#
+# deliver verifies an upload by comparing each local file's MD5 against the
+# `source_file_checksum` App Store Connect reports. ASC hasn't computed that
+# checksum yet moments after the upload, so the check decides every screenshot
+# is "missing", retries the whole set, and the duplicate guard (also
+# checksum-based) misses for the same reason. Result: every set uploads twice.
+# By the time the lane reaches here ASC has the checksums, so identical uploads
+# collapse deterministically. Keeps the first of each, preserving filename order.
+private_lane :dedupe_screenshots do
+  app = Spaceship::ConnectAPI::App.find(APP_BUNDLE_ID)
+  version = app.get_edit_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
+  if version.nil?
+    UI.important("dedupe_screenshots: no editable version; nothing to do")
+    next 0
+  end
+
+  # deliver's second batch can still be landing when we get here, and a
+  # half-arrived list looks duplicate-free, so poll until the total stops
+  # changing and is non-zero.
+  sets = []
+  previous_total = -1
+  12.times do
+    sets = version.get_app_store_version_localizations.flat_map(&:get_app_screenshot_sets)
+    total = sets.sum { |set| (set.app_screenshots || []).count }
+    break if total > 0 && total == previous_total
+    previous_total = total
+    sleep(5)
+  end
+
+  removed = 0
+  sets.each do |set|
+    seen = {}
+    (set.app_screenshots || []).each do |shot|
+      # Fall back to file name when ASC hasn't reported a checksum yet, so a
+      # slow response can't make this delete a legitimately distinct shot.
+      key = shot.source_file_checksum || shot.file_name
+      if seen[key]
+        shot.delete!
+        removed += 1
+      else
+        seen[key] = true
+      end
+    end
+  end
+
+  if removed > 0
+    UI.success("🧹 Removed #{removed} duplicate screenshot(s) left by deliver's retry")
+  else
+    UI.message("No duplicate screenshots to clean up")
+  end
+  removed
+end
+
+# ---------- beta-OS stamp patch ----------
+#
+# Xcode stamps the build machine's OS build into every Info.plist as
+# BuildMachineOSBuild. When that stamp is a beta seed, App Store ingest rejects
+# the binary with ITMS-90111 ("Unsupported SDK or Xcode version") and
+# ITMS-90301 — even though the Xcode/SDK used were the released versions. That
+# is what happened to 1.8.4 build 9 on 2026-09-01: Xcode 26.6 (17F113) and the
+# iOS 26.5 SDK were correct and current, but the host was macOS 27.0 beta and
+# stamped 26A5416b. TestFlight accepts such builds, so the failure only
+# surfaces at submission.
+#
+# The lanes therefore archive and export as two separate gym calls when a patch
+# is wanted, rewriting the stamp in between. This is safe because
+# `xcodebuild -exportArchive` re-signs everything for app-store exports, so the
+# edited Info.plists get fresh signatures.
+#
+# Ported from ~/Dev/Upcoming/Upcoming/fastlane/Fastfile, which has carried this
+# since build 210 (2026-07-18).
+
+# Beta seed ids end in a lowercase letter (26A5416b); release builds end in
+# digits (25F84).
+def host_os_beta?
+  `sw_vers -buildVersion`.strip.match?(/[a-z]$/)
+end
+
+# Explicit lane option patch_os_stamp:true/false wins; otherwise patch exactly
+# when the host macOS is a beta seed.
+def patch_os_stamp?(options)
+  explicit = options[:patch_os_stamp]
+  return explicit.to_s == "true" unless explicit.nil?
+  host_os_beta?
+end
+
+# Rewrite BuildMachineOSBuild in every Info.plist inside the archive (app and
+# the LunchSyncBackgroundHandler extension) to the release SDK's build id — a
+# value that is a real released-OS build string on any Mac with a release Xcode
+# selected.
+def patch_build_machine_os!(archive_path)
+  stamp = `xcrun --sdk macosx --show-sdk-build-version`.strip
+  if stamp.empty? || stamp.match?(/[a-z]$/)
+    UI.user_error!("Can't patch BuildMachineOSBuild: the selected Xcode's macOS SDK build (#{stamp.inspect}) is itself a beta. Select a release Xcode (sudo xcode-select -s /Applications/Xcode.app) and retry.")
+  end
+  found = 0
+  patched = 0
+  Dir.glob(File.join(archive_path, "Products", "**", "Info.plist")).each do |plist|
+    current = `/usr/libexec/PlistBuddy -c "Print :BuildMachineOSBuild" "#{plist}" 2>/dev/null`.strip
+    next unless $?.success? && !current.empty?
+    found += 1
+    next if current == stamp
+    system("/usr/libexec/PlistBuddy", "-c", "Set :BuildMachineOSBuild #{stamp}", plist) ||
+      UI.user_error!("PlistBuddy failed to patch #{plist}")
+    patched += 1
+  end
+  UI.user_error!("patch_build_machine_os!: no Info.plist with BuildMachineOSBuild found under #{archive_path}") if found.zero?
+  UI.success("🩹 BuildMachineOSBuild → #{stamp} in #{patched}/#{found} Info.plist(s) (host build #{`sw_vers -buildVersion`.strip})")
 end

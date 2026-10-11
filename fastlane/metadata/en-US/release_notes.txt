@@ -1,0 +1,1 @@
+LunchSync now supports iPhone Duo! This version also includes a crash fix

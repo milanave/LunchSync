@@ -1,0 +1,266 @@
+/* Lunch Sync App Store screenshot template (light appearance).
+   Authored at FULL output pixel size (device-scale-factor 1):
+     iPhone 6.9"            1320 × 2868  portrait
+     iPhone Duo, cover      1398 × 2034  portrait
+     iPhone Duo, inner      2853 × 2007  landscape (unfolded)
+   Per-platform sizing lives in the body[data-platform] blocks at the bottom.
+   Palette comes from the app icon: wallet yellow, black outline, peach blush. */
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+  --accent: #B7791F;
+  --ink: #1E1B14;
+  --ink-dim: rgba(30, 27, 20, 0.66);
+  --wallet: #F9C846;
+  --blush: #F0A07A;
+  --bezel: #16150F;
+}
+
+html, body { width: 100%; height: 100%; overflow: hidden; }
+
+body {
+  font-family: system-ui, -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  color: var(--ink);
+  position: relative;
+  background:
+    radial-gradient(110% 50% at 50% -8%,
+      color-mix(in srgb, var(--wallet) 42%, transparent), transparent 64%),
+    linear-gradient(180deg, #FFFBEF 0%, #FFF6E0 55%, #FDEFD0 100%);
+}
+
+/* Two soft blush spots, echoing the icon's cheeks. */
+body::before {
+  content: "";
+  position: absolute; inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(28% 16% at 4% 44%,  color-mix(in srgb, var(--blush) 22%, transparent), transparent 70%),
+    radial-gradient(28% 16% at 96% 38%, color-mix(in srgb, var(--blush) 18%, transparent), transparent 70%);
+}
+
+/* Warm light pooled behind the device. */
+.glow {
+  position: absolute;
+  left: 50%; transform: translateX(-50%);
+  width: 150%; height: 56%;
+  bottom: -8%;
+  background: radial-gradient(50% 55% at 50% 45%,
+    color-mix(in srgb, var(--wallet) 30%, transparent), transparent 70%);
+  pointer-events: none;
+}
+
+main {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* .stage is static so .device absolute-positions against main —
+   i.e. --device-top is measured from the TOP OF THE CANVAS. */
+.stage { position: static; flex: 1; width: 100%; }
+
+/* ---------- header ---------- */
+
+header {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  z-index: 2;
+}
+
+.wordmark {
+  align-items: center;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+.wordmark .icon {
+  display: block;
+  border-radius: 22.5%;
+  box-shadow: 0 10px 30px rgba(80, 60, 10, 0.22);
+}
+
+.eyebrow {
+  text-transform: uppercase;
+  letter-spacing: 0.15em;
+  font-weight: 800;
+  color: var(--accent);
+}
+
+.headline {
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+.sub {
+  font-weight: 500;
+  line-height: 1.32;
+  color: var(--ink-dim);
+  text-wrap: balance;
+}
+
+/* ---------- device ---------- */
+
+.device {
+  position: absolute;
+  left: 50%; transform: translateX(-50%);
+  top: var(--device-top);
+  width: var(--device-w);
+  background: linear-gradient(160deg, #2a2820, var(--bezel));
+  padding: var(--bezel-pad);
+  border-radius: var(--bezel-radius);
+  box-shadow:
+    0 70px 160px -30px rgba(80, 60, 10, 0.38),
+    0 0 140px color-mix(in srgb, var(--accent) 14%, transparent),
+    inset 0 2px 4px rgba(255, 255, 255, 0.12);
+}
+
+.screen {
+  position: relative;
+  border-radius: var(--screen-radius);
+  overflow: hidden;
+  background: #F2F2F7;   /* iOS light grouped background */
+  aspect-ratio: var(--screen-ar);
+}
+
+.screen .raw {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.island {
+  display: none;
+  position: absolute;
+  left: 50%; transform: translateX(-50%);
+  background: #000;
+  border-radius: 999px;
+}
+
+/* The fold on the Duo's inner display: a faint crease down the middle. */
+.fold {
+  display: none;
+  position: absolute;
+  top: 0; bottom: 0; left: 50%;
+  width: 28px;
+  transform: translateX(-50%);
+  background: linear-gradient(90deg,
+    transparent, rgba(0, 0, 0, 0.05) 40%, rgba(255, 255, 255, 0.18) 60%, transparent);
+  pointer-events: none;
+}
+
+/* ---------- placeholder for missing raw captures ---------- */
+
+/* Placeholder content sits in the TOP third — the device usually bleeds off
+   the bottom of the canvas, so centered text would be below the fold. */
+.missing {
+  display: none;
+  position: absolute; inset: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 26%;
+  gap: 26px;
+  text-align: center;
+  border: 4px dashed color-mix(in srgb, var(--accent) 50%, transparent);
+  border-radius: inherit;
+  background: linear-gradient(165deg, #FFF4D6, #F4EEE2);
+}
+
+.missing .t1 { font-size: 46px; font-weight: 750; color: var(--accent); }
+.missing .t2 { font-family: ui-monospace, monospace; font-size: 31px; color: rgba(30, 27, 20, 0.8); }
+.missing .t3 { font-size: 30px; color: rgba(30, 27, 20, 0.5); }
+
+body.placeholder .raw { visibility: hidden; }
+body.placeholder .missing { display: flex; }
+
+/* ---------- visibility switches ---------- */
+
+.wordmark, .eyebrow { display: none; }
+body.has-wordmark .wordmark { display: flex; }
+body.has-eyebrow .eyebrow { display: block; }
+
+/* ================= iPhone 6.9" — 1320 × 2868 ================= */
+
+body[data-platform="iphone"] header { padding: 148px 90px 0; }
+body[data-platform="iphone"] .wordmark { gap: 30px; font-size: 64px; margin-bottom: 64px; }
+body[data-platform="iphone"] .wordmark .icon { width: 124px; height: 124px; }
+body[data-platform="iphone"] .eyebrow { font-size: 40px; margin-bottom: 30px; }
+body[data-platform="iphone"] .headline { font-size: 106px; }
+body[data-platform="iphone"] .sub { font-size: 47px; margin-top: 34px; max-width: 1080px; }
+
+body[data-platform="iphone"] {
+  --screen-ar: 1320 / 2868;
+  --bezel-pad: 22px;
+  --screen-radius: 150px;
+  --bezel-radius: 172px;
+  --device-w: 1090px;
+  --device-top: 760px;
+}
+body[data-platform="iphone"][data-layout="hero"] {
+  --device-w: 1020px;
+  --device-top: 920px;
+}
+body[data-platform="iphone"] .island {
+  display: block;
+  top: calc(var(--bezel-pad) + 40px);
+  width: 305px; height: 92px;
+}
+
+/* ================= iPhone Duo cover — 1398 × 2034 ================= */
+/* Corner radii follow the simulator's display mask: 8pt on the hinge (left)
+   side, 59pt on the right, on a 466pt-wide display. No camera cutout is
+   drawn; check against the first real capture. */
+
+body[data-platform="duo-outer"] header { padding: 120px 90px 0; }
+body[data-platform="duo-outer"] .wordmark { gap: 26px; font-size: 58px; margin-bottom: 50px; }
+body[data-platform="duo-outer"] .wordmark .icon { width: 110px; height: 110px; }
+body[data-platform="duo-outer"] .eyebrow { font-size: 36px; margin-bottom: 26px; }
+body[data-platform="duo-outer"] .headline { font-size: 92px; }
+body[data-platform="duo-outer"] .sub { font-size: 42px; margin-top: 28px; max-width: 1180px; }
+
+body[data-platform="duo-outer"] {
+  --screen-ar: 1398 / 2034;
+  --bezel-pad: 20px;
+  --screen-radius: 18px 132px 132px 18px;
+  --bezel-radius: 30px 152px 152px 30px;
+  --device-w: 1080px;
+  --device-top: 640px;
+}
+body[data-platform="duo-outer"][data-layout="hero"] {
+  --device-w: 1020px;
+  --device-top: 800px;
+}
+
+/* ================= iPhone Duo inner, unfolded — 2853 × 2007 ================= */
+/* Landscape canvas: header on top, the wide device below (like a Mac shot).
+   Even corners from the inner display mask, plus a faint crease at the fold. */
+
+body[data-platform="duo-inner"] header { padding: 104px 260px 0; }
+body[data-platform="duo-inner"] .wordmark { gap: 30px; font-size: 64px; margin-bottom: 44px; }
+body[data-platform="duo-inner"] .wordmark .icon { width: 120px; height: 120px; }
+body[data-platform="duo-inner"] .eyebrow { font-size: 40px; margin-bottom: 26px; }
+body[data-platform="duo-inner"] .headline { font-size: 108px; }
+body[data-platform="duo-inner"] .sub { font-size: 47px; margin-top: 26px; max-width: 2000px; }
+body[data-platform="duo-inner"] .missing { padding-top: 12%; }
+body[data-platform="duo-inner"] .fold { display: block; }
+
+body[data-platform="duo-inner"] {
+  --screen-ar: 2853 / 2007;
+  --bezel-pad: 26px;
+  --screen-radius: 150px;
+  --bezel-radius: 174px;
+  --device-w: 2240px;
+  --device-top: 500px;
+}
+body[data-platform="duo-inner"][data-layout="hero"] {
+  --device-w: 2100px;
+  --device-top: 660px;
+}

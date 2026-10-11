@@ -8,6 +8,9 @@ fastlane/AuthKey_*.p8
 fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots
+# rendered by AppStore/render.mjs; raws in AppStore/raw are committed
+AppStore/out/
+AppStore/preview*.html
 fastlane/test_output
 fastlane/README.md
 build/
