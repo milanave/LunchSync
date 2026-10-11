@@ -21,3 +21,6 @@ build/
 # bundler
 .bundle/
 vendor/bundle/
+
+# Finder metadata
+.DS_Store
