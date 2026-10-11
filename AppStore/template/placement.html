@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Lunch Sync store placement</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="placement.css">
+</head>
+<body>
+  <div class="glow"></div>
+  <section class="copy">
+    <div class="wordmark">
+      <img class="icon" src="../assets/icon.png" alt="">
+      <span>Lunch Sync</span>
+    </div>
+    <div class="eyebrow"></div>
+    <h1 class="headline"></h1>
+    <p class="sub"></p>
+  </section>
+  <div class="devices"></div>
+<script>
+  // Header and Search Results artwork: marketing compositions rather than one
+  // framed capture. Copy comes in like screenshot.html; `devices` is a JSON list
+  // of {frame, raw, label, x, y, w, z}, positioned in canvas pixels, so each
+  // piece is art-directed from manifest.json.
+  const q = new URLSearchParams(location.search);
+  const body = document.body;
+  body.dataset.platform = q.get("platform") || "search";
+  document.documentElement.style.setProperty("--accent", q.get("accent") || "#B7791F");
+
+  document.querySelector(".headline").textContent = q.get("headline") || "";
+  document.querySelector(".sub").textContent = q.get("sub") || "";
+  if (q.get("eyebrow")) {
+    body.classList.add("has-eyebrow");
+    document.querySelector(".eyebrow").textContent = q.get("eyebrow");
+  }
+  if (q.get("wordmark") === "1") body.classList.add("has-wordmark");
+
+  const stage = document.querySelector(".devices");
+  for (const d of JSON.parse(q.get("devices") || "[]")) {
+    const device = document.createElement("div");
+    device.className = `device frame-${d.frame}`;
+    Object.assign(device.style, {
+      left: `${d.x}px`, top: `${d.y}px`, zIndex: d.z ?? 1,
+    });
+    device.style.setProperty("--w", `${d.w}px`);
+    device.innerHTML = `
+      <div class="screen">
+        ${d.raw ? `<img class="raw" src="${d.raw}" alt="">` : `<div class="missing"><div class="t1">Raw capture goes here</div><div class="t2"></div></div>`}
+        ${d.frame === "duo-inner" ? `<div class="fold"></div>` : ""}
+      </div>
+      ${d.frame === "iphone" ? `<div class="island"></div>` : ""}`;
+    if (!d.raw) device.querySelector(".t2").textContent = `AppStore/raw/${d.label}`;
+    stage.appendChild(device);
+  }
+</script>
+</body>
+</html>

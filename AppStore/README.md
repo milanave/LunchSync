@@ -20,6 +20,14 @@ out/duo/        Duo finals for manual upload (regenerated, gitignored)
 | `iphone` (6.9") | 1320 × 2868 | `fastlane/screenshots/en-US/` | `fastlane ios store_page` |
 | `duo-outer` (cover) | 1398 × 2034 | `AppStore/out/duo/` | you, in App Store Connect |
 | `duo-inner` (unfolded) | 2853 × 2007 | `AppStore/out/duo/` | you, in App Store Connect |
+| `search` (iOS 27 search card) | 3840 × 2560 | `AppStore/out/placements/` | you, in App Store Connect |
+| `header` (iOS 27 page header) | 3840 × 1646 | `AppStore/out/placements/` | you, in App Store Connect |
+
+`search` and `header` are the optional Header and Search Results artwork (iOS 27+,
+live in App Store Connect since 2026-10-05). They are compositions rather than
+screenshots: `template/placement.html` places existing captures from a shot's
+`devices` list (frame, raw, x, y, width in canvas pixels). Upload them under
+Product Page Information → Header and Search Results.
 
 The Duo sets are manual because the App Store Connect API has no Duo
 screenshot type yet (checked 2026-10-11), and fastlane rejects sizes it doesn't

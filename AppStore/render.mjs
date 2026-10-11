@@ -76,7 +76,9 @@ if (!filter) {
 
 const work = mkdtempSync(join(tmpdir(), "lunchsyncshots-"));
 const profile = join(work, "profile");
-const templateURL = pathToFileURL(join(ROOT, "template", "screenshot.html")).href;
+// Screenshots use screenshot.html (one framed capture). A platform can name
+// another template; placement.html composes several devices from `devices`.
+const templateURL = name => pathToFileURL(join(ROOT, "template", name || "screenshot.html")).href;
 
 let placeholders = 0;
 let failures = 0;
@@ -84,10 +86,6 @@ let failures = 0;
 for (const shot of shots) {
   const plat = manifest.platforms[shot.platform];
   const { width, height } = plat;
-  const rawPath = join(ROOT, "raw", shot.raw);
-  const hasRaw = existsSync(rawPath);
-  if (!hasRaw) placeholders++;
-  else warnIfOffSize(rawPath, shot, width, height);
 
   const params = new URLSearchParams({
     platform: shot.platform,
@@ -95,12 +93,29 @@ for (const shot of shots) {
     headline: shot.headline || "",
     sub: shot.sub || "",
     accent: shot.accent || "#B7791F",
-    rawLabel: `AppStore/raw/${shot.raw}`,
     dims: `${width} × ${height}`,
   });
   if (shot.eyebrow) params.set("eyebrow", shot.eyebrow);
   if (shot.wordmark) params.set("wordmark", "1");
-  if (hasRaw) params.set("raw", `../raw/${shot.raw}`);
+
+  // A shot frames either one capture (`raw`) or a composition (`devices`).
+  // Composition raws are reused screenshot captures, so no size check here.
+  let hasRaw;
+  if (shot.devices) {
+    const devices = shot.devices.map(d => {
+      const found = existsSync(join(ROOT, "raw", d.raw));
+      return { ...d, label: d.raw, raw: found ? `../raw/${d.raw}` : null };
+    });
+    hasRaw = devices.every(d => d.raw);
+    params.set("devices", JSON.stringify(devices));
+  } else {
+    const rawPath = join(ROOT, "raw", shot.raw);
+    hasRaw = existsSync(rawPath);
+    if (hasRaw) warnIfOffSize(rawPath, shot, width, height);
+    params.set("rawLabel", `AppStore/raw/${shot.raw}`);
+    if (hasRaw) params.set("raw", `../raw/${shot.raw}`);
+  }
+  if (!hasRaw) placeholders++;
 
   const outDir = resolve(ROOT, plat.out);
   mkdirSync(outDir, { recursive: true });
@@ -119,7 +134,7 @@ for (const shot of shots) {
       "--force-device-scale-factor=1",
       `--window-size=${width},${height}`,
       `--screenshot=${shotTmp}`,
-      `${templateURL}?${params.toString()}`,
+      `${templateURL(plat.template)}?${params.toString()}`,
     ], shotTmp);
 
     const flat = stripAlpha(readFileSync(shotTmp), width, height);

@@ -1,0 +1,84 @@
+/* Header and Search Results artwork. Loads after style.css and reuses its
+   palette, background, wordmark and type styles; this file overrides the page
+   layout and sizes each device frame from its own width (--w), so a frame can
+   be placed at any size from manifest.json.
+     Search results  3840 × 2560  3:2
+     Header          3840 × 1646  21:9
+   Neither placement publishes safe areas. Keep the copy and the main device
+   away from the edges and check the crops in App Store Connect's preview. */
+
+body { overflow: hidden; }
+
+.copy {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+}
+.copy .headline, .copy .sub { text-wrap: balance; }
+
+.devices { position: absolute; inset: 0; }
+
+/* ---------- device frames, proportional to --w ---------- */
+
+.device {
+  position: absolute;
+  transform: none;
+  width: var(--w);
+}
+
+.device.frame-iphone {
+  --screen-ar: 1320 / 2868;
+  padding: calc(var(--w) * 0.0202);
+  border-radius: calc(var(--w) * 0.158);
+}
+.device.frame-iphone .screen { border-radius: calc(var(--w) * 0.138); }
+.device.frame-iphone .island {
+  display: block;
+  top: calc(var(--w) * 0.0569);
+  width: calc(var(--w) * 0.28);
+  height: calc(var(--w) * 0.0844);
+}
+
+.device.frame-duo-inner {
+  --screen-ar: 2853 / 2007;
+  padding: calc(var(--w) * 0.0116);
+  border-radius: calc(var(--w) * 0.0777);
+}
+.device.frame-duo-inner .screen { border-radius: calc(var(--w) * 0.067); }
+.device.frame-duo-inner .fold { display: block; width: calc(var(--w) * 0.0125); }
+
+.device .missing { display: flex; padding-top: 30%; }
+.device .missing .t1 { font-size: calc(var(--w) * 0.04); }
+.device .missing .t2 { font-size: calc(var(--w) * 0.026); }
+
+/* ================= Search results — 3840 × 2560 ================= */
+/* Seen as a small card in search, before anyone taps in: one idea, very large
+   type, one device. */
+
+body[data-platform="search"] .copy {
+  left: 260px; top: 0; bottom: 0;
+  width: 1900px;
+  justify-content: center;
+}
+body[data-platform="search"] .wordmark { gap: 44px; font-size: 104px; margin-bottom: 110px; }
+body[data-platform="search"] .wordmark .icon { width: 196px; height: 196px; }
+body[data-platform="search"] .eyebrow { font-size: 64px; margin-bottom: 44px; }
+body[data-platform="search"] .headline { font-size: 236px; line-height: 1.0; letter-spacing: -0.025em; }
+body[data-platform="search"] .sub { font-size: 92px; margin-top: 64px; max-width: 1800px; }
+
+/* ================= Header — 3840 × 1646 ================= */
+/* The banner above the product page: sets up the screenshots below it. */
+
+body[data-platform="header"] .copy {
+  left: 300px; top: 0; bottom: 0;
+  width: 1500px;
+  justify-content: center;
+}
+body[data-platform="header"] .wordmark { gap: 34px; font-size: 76px; margin-bottom: 64px; }
+body[data-platform="header"] .wordmark .icon { width: 144px; height: 144px; }
+body[data-platform="header"] .eyebrow { font-size: 46px; margin-bottom: 30px; }
+body[data-platform="header"] .headline { font-size: 150px; line-height: 1.02; letter-spacing: -0.02em; }
+body[data-platform="header"] .sub { font-size: 60px; margin-top: 40px; max-width: 1450px; }

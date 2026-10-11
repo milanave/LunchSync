@@ -1,9 +1,43 @@
 {
-  "comment": "App Store screenshot manifest. Each shot is one marketing frame. Raw app captures go in AppStore/raw/<platform>/<id>.png (capture walkthrough: screenshots.md). Shot order IS store order: the id's number prefix sorts it. If you renumber, rename the matching raw too or the shot falls back to a placeholder. Max 10 per platform. `out` is relative to AppStore/. The iPhone set goes to fastlane's folder and uploads with `fastlane ios store_page`. The Duo sets go to out/duo for a manual upload in App Store Connect, because the ASC API has no Duo display type yet (checked 2026-10-11).",
+  "comment": "App Store screenshot manifest. Each shot is one marketing frame. Raw app captures go in AppStore/raw/<platform>/<id>.png (capture walkthrough: screenshots.md). Shot order IS store order: the id's number prefix sorts it. If you renumber, rename the matching raw too or the shot falls back to a placeholder. Max 10 per platform. `search` and `header` are the iOS 27 Header and Search Results artwork: compositions of existing captures (`devices`, positioned in canvas pixels), rendered with template/placement.html to out/placements for a manual upload. `out` is relative to AppStore/. The iPhone set goes to fastlane's folder and uploads with `fastlane ios store_page`. The Duo sets go to out/duo for a manual upload in App Store Connect, because the ASC API has no Duo display type yet (checked 2026-10-11).",
   "platforms": {
-    "iphone":    { "width": 1320, "height": 2868, "out": "../fastlane/screenshots/en-US", "prefix": "iphone69",  "upload": "fastlane" },
-    "duo-outer": { "width": 1398, "height": 2034, "out": "out/duo",                       "prefix": "duoOuter",  "upload": "manual" },
-    "duo-inner": { "width": 2853, "height": 2007, "out": "out/duo",                       "prefix": "duoInner",  "upload": "manual" }
+    "iphone": {
+      "width": 1320,
+      "height": 2868,
+      "out": "../fastlane/screenshots/en-US",
+      "prefix": "iphone69",
+      "upload": "fastlane"
+    },
+    "duo-outer": {
+      "width": 1398,
+      "height": 2034,
+      "out": "out/duo",
+      "prefix": "duoOuter",
+      "upload": "manual"
+    },
+    "duo-inner": {
+      "width": 2853,
+      "height": 2007,
+      "out": "out/duo",
+      "prefix": "duoInner",
+      "upload": "manual"
+    },
+    "search": {
+      "width": 3840,
+      "height": 2560,
+      "out": "out/placements",
+      "prefix": "search",
+      "upload": "manual",
+      "template": "placement.html"
+    },
+    "header": {
+      "width": 3840,
+      "height": 1646,
+      "out": "out/placements",
+      "prefix": "header",
+      "upload": "manual",
+      "template": "placement.html"
+    }
   },
   "shots": [
     {
@@ -61,7 +95,6 @@
       "accent": "#9B2C5E",
       "raw": "iphone/06-detail.png"
     },
-
     {
       "platform": "duo-inner",
       "id": "01-two-pane",
@@ -90,7 +123,6 @@
       "accent": "#9B2C5E",
       "raw": "duo-inner/03-detail.png"
     },
-
     {
       "platform": "duo-outer",
       "id": "01-overview",
@@ -118,6 +150,50 @@
       "sub": "New transactions sync in the background.",
       "accent": "#C05621",
       "raw": "duo-outer/03-background.png"
+    },
+    {
+      "platform": "search",
+      "id": "01-overview",
+      "wordmark": true,
+      "headline": "Your Wallet, synced to Lunch Money",
+      "sub": "Automatically, in the background.",
+      "accent": "#B7791F",
+      "devices": [
+        {
+          "frame": "iphone",
+          "raw": "iphone/01-overview.png",
+          "x": 2300,
+          "y": 300,
+          "w": 1250,
+          "z": 1
+        }
+      ]
+    },
+    {
+      "platform": "header",
+      "id": "01-wallet-to-lunch-money",
+      "wordmark": true,
+      "headline": "Your Wallet, synced to Lunch Money",
+      "sub": "On iPhone, and now on iPhone Duo.",
+      "accent": "#B7791F",
+      "devices": [
+        {
+          "frame": "duo-inner",
+          "raw": "duo-inner/01-two-pane.png",
+          "x": 1950,
+          "y": 240,
+          "w": 1700,
+          "z": 1
+        },
+        {
+          "frame": "iphone",
+          "raw": "iphone/02-transactions.png",
+          "x": 1720,
+          "y": 560,
+          "w": 560,
+          "z": 2
+        }
+      ]
     }
   ]
 }
