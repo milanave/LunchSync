@@ -29,7 +29,7 @@
       "platform": "iphone",
       "id": "03-accounts",
       "eyebrow": "Accounts",
-      "headline": "Pair each card with a budget account",
+      "headline": "Pair each account with a budget",
       "sub": "Choose which Wallet accounts sync, and where they land in Lunch Money.",
       "accent": "#2B6CB0",
       "raw": "iphone/03-accounts.png"

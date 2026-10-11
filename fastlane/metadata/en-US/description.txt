@@ -1,1 +1,3 @@
-Finally! A way to sync transactions from your Apple Card or other Wallet accounts to your Lunch Money account. Select one or more wallet accounts to sync. Pair each one with an Asset from your Lunch Money account. Set it and forget it!
+Finally! A way to sync transactions from your Wallet to your Lunch Money account. Select one or more Wallet accounts to sync. Pair each one with an Asset from your Lunch Money account. Set it and forget it!
+
+Note: Lunch Sync works only with Apple Card, Apple Cash, and Apple Savings accounts. Other cards in Wallet can't be synced.
