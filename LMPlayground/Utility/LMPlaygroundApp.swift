@@ -218,6 +218,8 @@ struct LMPlaygroundApp: App {
         SupportLogs.container = sharedModelContainer
         Self.adoptCloudKitSupportIdentity()
 
+        BackgroundDeliveryMigration.runIfNeeded()
+
         // Set up notifications delegate first
         UNUserNotificationCenter.current().delegate = appDelegate.notificationDelegate
         

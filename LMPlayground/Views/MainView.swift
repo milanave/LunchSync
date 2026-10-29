@@ -47,6 +47,8 @@ struct MainView: View {
     @AppStorage("autoImportTransactions", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var autoImportTransactions = false
     @AppStorage("backgroundJobFrequency", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var backgroundJobFrequency: Int = 1
     @AppStorage("enableBackgroundDelivery", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var enableBackgroundDelivery = false
+    /// Set once by BackgroundDeliveryMigration; the alert clears it on dismiss.
+    @AppStorage(BackgroundDeliveryMigration.noticePendingKey, store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var backgroundDeliveryNoticePending = false
     @AppStorage("categorize_incoming", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var categorize_incoming = true
     @AppStorage("is_test_flight", store: UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync")) private var is_test_flight = false
     /// Set by SyncBroker when a run had to clear a category mapping LM would
@@ -269,6 +271,14 @@ struct MainView: View {
         .onChange(of: refreshTrigger) { _, _ in
             refreshView()
         }
+        .alert("Background Delivery Is Now On", isPresented: $backgroundDeliveryNoticePending) {
+            Button("OK", role: .cancel) {}
+            Button("Background Settings") {
+                showingJobSheet = true
+            }
+        } message: {
+            Text("Lunch Sync now uses Apple's Background Delivery to sync new Wallet transactions, usually soon after they happen. Background Sync (push-based) has been turned off and will be removed in a future update.\n\nPlease use Background Delivery and let us know how it works. If you run into problems, you can turn Background Sync back on in Background Settings.")
+        }
         .sheet(isPresented: $showingAnnouncements, onDismiss: {
             announcementStore.markUnseenAsRead()
         }) {
@@ -395,7 +405,7 @@ struct MainView: View {
                 } footer: {
                     
                     VStack{
-                        Text("Background Sync sends a push notification to trigger a sync, at a frequency you select.")
+                        Text("Background Sync sends a push notification to trigger a sync, at a frequency you select. It will be removed in a future update; Background Delivery is recommended.")
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if let message = registrationMessage {
                             let fullToken = appDelegate.notificationDelegate.currentDeviceToken ?? "Not found"
@@ -458,7 +468,8 @@ struct MainView: View {
         guard !announcementStore.unseen.isEmpty else { return }
         // Don't fight another sheet for the presentation slot
         if !showingJobSheet && !showingSettingsSheet && !showingCategorySheet
-            && !showingSyncProgress && !showingPreviewTransactions {
+            && !showingSyncProgress && !showingPreviewTransactions
+            && !backgroundDeliveryNoticePending {
             showingAnnouncements = true
         }
     }

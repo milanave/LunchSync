@@ -41,8 +41,9 @@ struct PushAPI {
     }
     
     private static func basePayload(deviceToken: String) -> [String: Any] {
-        
+
         let runStateString = Utility.getRunState()?.description ?? "unknown"
+        let sharedDefaults = UserDefaults(suiteName: "group.com.littlebluebug.AppleCardSync") ?? UserDefaults.standard
         return [
             "device_token": deviceToken,
             "app_id": "WalletSync",
@@ -51,7 +52,11 @@ struct PushAPI {
             "app_version": appVersionString(),
             "os_version": ProcessInfo.processInfo.operatingSystemVersionString,
             "run_state": runStateString,
-            "lm_api_version": LunchMoneyServiceFactory.currentVersion().rawValue
+            "lm_api_version": LunchMoneyServiceFactory.currentVersion().rawValue,
+            // Which background mechanisms are switched on, so the server can
+            // count how many devices rely on push vs. background delivery.
+            "background_job": sharedDefaults.bool(forKey: "enableBackgroundJob"),
+            "background_delivery": sharedDefaults.bool(forKey: "enableBackgroundDelivery")
         ]
     }
     
