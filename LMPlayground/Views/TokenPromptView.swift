@@ -125,7 +125,12 @@ struct TokenPromptView: View {
                         }
                     }
                     Button("Save") {
-                        keychain.storeTokenInKeychain(token: apiToken)
+                        do {
+                            try keychain.storeTokenInKeychain(token: apiToken)
+                        } catch {
+                            verificationError = "Couldn't save the token to the Keychain. Please try again."
+                            return
+                        }
                         onSave()
                         dismiss()
                     }
