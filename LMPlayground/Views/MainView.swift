@@ -728,27 +728,13 @@ struct MainView: View {
         Button {
             showingCategorySheet = true
         } label: {
-            Label {
-                Text("Wallet Categories")
-            } icon: {
-                // Same overlay-on-the-symbol treatment as the help
-                // badge above, for the same reason.
-                Image(systemName: "tag")
-                    .overlay(alignment: .topTrailing) {
-                        if uncategorizedCount > 0 {
-                            Text("\(uncategorizedCount)")
-                                .font(.caption2)
-                                .fontWeight(.bold)
-                                .foregroundColor(.white)
-                                .frame(minWidth: 16, minHeight: 16)
-                                .background(Color.red)
-                                .clipShape(Circle())
-                                .offset(x: 8, y: -8)
-                                .allowsHitTesting(false)
-                        }
-                    }
-            }
+            Label("Wallet Categories", systemImage: "tag")
         }
+        // The system toolbar badge, not a hand-drawn overlay on the symbol:
+        // the overlay version never drew on iOS 27 (missing on device with an
+        // unmapped MCC, and in the App Store screenshots whose demo data seeds
+        // one). A count of 0 hides it.
+        .badge(uncategorizedCount)
         .accessibilityLabel(
             uncategorizedCount > 0
                 ? "Wallet Categories, \(uncategorizedCount) uncategorized"
