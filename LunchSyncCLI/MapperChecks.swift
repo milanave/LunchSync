@@ -144,6 +144,22 @@ func runMapperChecks() throws {
     expect(decodedError.message == "Unauthorized" && decodedError.errors?.first?.errMsg == "Missing authorization header",
            "v2 error envelope decodes")
 
+    // MARK: /me tolerates null and missing fields (token verification must not fail on them)
+    let sparseMe = """
+    {"id": 7, "name": null, "email": "kin@example.com", "budget_name": null, "api_key_label": null}
+    """
+    let sparseUser = LunchMoneyAPIV2.user(fromV2: try JSONDecoder().decode(V2User.self, from: Data(sparseMe.utf8)))
+    expect(sparseUser.userId == 7, "/me with null fields still decodes")
+    expect(sparseUser.userName == "kin@example.com", "null name falls back to email")
+    expect(sparseUser.budgetName == "Budget" && sparseUser.accountId == 0, "null budget_name / missing account_id default")
+
+    do {
+        _ = try JSONDecoder().decode(V2User.self, from: Data(#"{"name": "No ID"}"#.utf8))
+        expect(false, "missing id throws")
+    } catch let error as DecodingError {
+        expect(LunchMoneyAPIV2.describe(error) == "missing field id", "decode error names the missing field")
+    }
+
     print("\n=== \(checkFailures.isEmpty ? "ALL CHECKS PASSED" : "\(checkFailures.count) CHECK(S) FAILED") ===\n")
     if !checkFailures.isEmpty {
         throw CLIError.api("mapper checks failed: \(checkFailures.joined(separator: "; "))")

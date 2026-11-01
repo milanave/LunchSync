@@ -98,7 +98,33 @@ class LunchMoneyAPIV2 {
             throw NSError(domain: "", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid response from server"])
         }
 
-        return try JSONDecoder().decode(responseType, from: data)
+        do {
+            return try JSONDecoder().decode(responseType, from: data)
+        } catch let error as DecodingError {
+            // localizedDescription drops the field name ("…because it is missing"),
+            // which leaves user reports undiagnosable.
+            let path = request.url?.path ?? "response"
+            throw NSError(domain: "", code: -1, userInfo: [NSLocalizedDescriptionKey: "Couldn't read Lunch Money's \(path) response: \(Self.describe(error))"])
+        }
+    }
+
+    static func describe(_ error: DecodingError) -> String {
+        func keyPath(_ codingPath: [CodingKey]) -> String {
+            codingPath.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
+        }
+        switch error {
+        case .keyNotFound(let key, let context):
+            return "missing field \(keyPath(context.codingPath + [key]))"
+        case .valueNotFound(_, let context):
+            return "null value for \(keyPath(context.codingPath))"
+        case .typeMismatch(let type, let context):
+            return "unexpected type for \(keyPath(context.codingPath)) (expected \(type))"
+        case .dataCorrupted(let context):
+            let at = keyPath(context.codingPath)
+            return at.isEmpty ? context.debugDescription : "invalid value for \(at): \(context.debugDescription)"
+        @unknown default:
+            return error.localizedDescription
+        }
     }
 
     private func call<T: Decodable>(
@@ -138,15 +164,7 @@ extension LunchMoneyAPIV2: LunchMoneyService {
 
     func getUser() async throws -> User {
         let user = try await call(path: "/me", responseType: V2User.self)
-        return User(
-            userName: user.name,
-            userEmail: user.email,
-            userId: user.id,
-            accountId: user.accountId,
-            budgetName: user.budgetName,
-            primaryCurrency: user.primaryCurrency,
-            apiKeyLabel: user.apiKeyLabel
-        )
+        return Self.user(fromV2: user)
     }
 
     func getAssets() async throws -> [Asset] {
@@ -311,6 +329,20 @@ extension LunchMoneyAPIV2 {
         )
     }
 
+    // The spec marks every /me field required and non-null, but some live
+    // accounts return null or omit them, which failed token verification.
+    static func user(fromV2 u: V2User) -> User {
+        User(
+            userName: u.name ?? u.email ?? "",
+            userEmail: u.email ?? "",
+            userId: u.id,
+            accountId: u.accountId ?? 0,
+            budgetName: u.budgetName ?? "Budget",
+            primaryCurrency: u.primaryCurrency ?? "",
+            apiKeyLabel: u.apiKeyLabel
+        )
+    }
+
     static func category(fromV2 c: V2Category) -> LMCategoryAPI {
         LMCategoryAPI(
             id: c.id,
@@ -435,11 +467,11 @@ struct V2ErrorResponse: Decodable {
 
 struct V2User: Decodable {
     let id: Int
-    let name: String
-    let email: String
-    let accountId: Int
-    let budgetName: String
-    let primaryCurrency: String
+    let name: String?
+    let email: String?
+    let accountId: Int?
+    let budgetName: String?
+    let primaryCurrency: String?
     let apiKeyLabel: String?
 
     private enum CodingKeys: String, CodingKey {
