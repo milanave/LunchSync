@@ -24,6 +24,8 @@ struct MainView: View {
     @State private var walletsConnected = 0
     /// FinanceKit access as of the last check; nil until the first one.
     @State private var walletAccess: WalletAccess?
+    /// Synced accounts Wallet stopped sharing, as of the last sync.
+    @State private var unsharedAccountNames: [String] = []
     @State private var pendingCount = 0
     @State private var errorCount = 0
     @State private var completedCount = 0
@@ -596,7 +598,7 @@ struct MainView: View {
                 }
             } label: {
                 HStack {
-                    if walletAccess == .denied {
+                    if walletAccess == .denied || !unsharedAccountNames.isEmpty {
                         // Accounts are still selected, but nothing can be read
                         // from them, so don't show the green check.
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -611,6 +613,8 @@ struct MainView: View {
                         HStack {
                             if walletAccess == .denied {
                                 Text("^[\(walletsConnected) Account](inflect:true) Not Syncing")
+                            } else if !unsharedAccountNames.isEmpty {
+                                Text("^[\(unsharedAccountNames.count) Account](inflect:true) Not Syncing")
                             } else if walletsConnected>0 {
                                 Text("^[\(walletsConnected) Account](inflect:true) Connected")
                             } else {
@@ -624,8 +628,37 @@ struct MainView: View {
 
             if walletAccess == .denied {
                 walletAccessDeniedRow()
+            } else if !unsharedAccountNames.isEmpty {
+                walletAccountsUnsharedRow()
             }
         }
+    }
+
+    /// Shown while Wallet access is on but some synced accounts are missing
+    /// from what FinanceKit returns, e.g. after the user's account selection
+    /// for Lunch Sync changed. Syncs keep "succeeding" with nothing in them.
+    private func walletAccountsUnsharedRow() -> some View {
+        let names = unsharedAccountNames.formatted(.list(type: .and))
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Wallet Isn't Sharing \(names)", systemImage: "wallet.bifold")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            Text("Wallet access is on, but iOS isn't giving Lunch Sync \(names), so nothing new from it will sync to Lunch Money. Turn it back on for Lunch Sync in Settings, or deselect it here if you no longer use it.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Text("Open Settings")
+            }
+            // Bordered so only the button is tappable, not the whole row.
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+        }
+        .padding(.vertical, 4)
     }
 
     /// Shown in the Wallet Accounts section while FinanceKit access is denied.
@@ -1050,7 +1083,12 @@ struct MainView: View {
     // MARK: refreshWalletAccess
     private func refreshWalletAccess() async {
         let access = await appleWallet.accessStatus()
-        await MainActor.run { walletAccess = access }
+        // Written by whichever sync ran last, the background extension included.
+        let unshared = WalletFetchStatus.unsharedAccountNames
+        await MainActor.run {
+            walletAccess = access
+            unsharedAccountNames = unshared
+        }
     }
 
     // MARK: utility functions

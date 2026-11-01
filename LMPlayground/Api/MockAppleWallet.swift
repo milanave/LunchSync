@@ -49,4 +49,8 @@ class MockAppleWallet: AppleWallet {
     override func requestAccess() async -> WalletAccess {
         return .authorized
     }
+
+    override func unsharedAccounts(of synced: [Account]) async -> (missing: [Account], visibleCount: Int)? {
+        return nil
+    }
 }

@@ -184,7 +184,17 @@ class SyncBroker {
                 newTransactions = try await appleWallet.refreshWalletTransactionsForAccounts(accounts: accounts, logPrefix: prefix)
                 addLog(prefix: prefix, message: "found \(newTransactions.count) transactions to sync", level: 2)
             }
-            
+
+            // An empty fetch is normal, unless Wallet has stopped sharing the
+            // accounts being synced: that looks identical and never errors.
+            if let check = await appleWallet.unsharedAccounts(of: accounts) {
+                let names = check.missing.map { $0.name }
+                if !names.isEmpty {
+                    addLog(prefix: prefix, message: "Wallet isn't sharing \(names.count) of \(accounts.count) synced accounts (\(names.joined(separator: ", "))); FinanceKit returned \(check.visibleCount) accounts", level: 1)
+                }
+                WalletFetchStatus.recordUnshared(names)
+            }
+
             // always import Apple MCC codes/categories, so we'll have them if the user enabled this feature later
             let trnCategoryMap = try processMCCCategories(transactions: newTransactions, prefix: prefix)
             

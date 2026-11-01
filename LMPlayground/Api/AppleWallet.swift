@@ -87,6 +87,22 @@ enum WalletFetchStatus {
         defaults.set(date, forKey: failureKey)
         defaults.set(reason, forKey: failureReasonKey)
     }
+
+    private static let unsharedKey = "walletUnsharedAccountNames"
+
+    /// Synced accounts FinanceKit stopped returning even though access is
+    /// authorized. Empty when every synced account is visible.
+    static var unsharedAccountNames: [String] { defaults.stringArray(forKey: unsharedKey) ?? [] }
+
+    /// Records the result of `AppleWallet.unsharedAccounts(of:)`. A non-empty
+    /// list also counts as a failure, recorded after the fetch's own success,
+    /// so "Last updated" warns instead of reading as a normal sync.
+    static func recordUnshared(_ names: [String]) {
+        defaults.set(names, forKey: unsharedKey)
+        if !names.isEmpty {
+            recordFailure("Wallet isn't sharing \(names.joined(separator: ", ")) with Lunch Sync")
+        }
+    }
 }
 
 class AppleWallet{
@@ -393,6 +409,27 @@ class AppleWallet{
             print(account)
             await fetchBalances(account:account)
         }*/
+    }
+
+    /// The synced accounts FinanceKit no longer returns, or nil when that
+    /// can't be told (simulator, access not authorized, query failed).
+    ///
+    /// Access can stay `.authorized` while the user's account selection for
+    /// the app no longer includes an account. FinanceKit then returns nothing
+    /// for it and every sync quietly finds zero transactions; one user went
+    /// six weeks without a sync after updating to iOS 27 (feedback e5555b31).
+    /// Compares against `fetchAccounts()` rather than `getWalletAccounts()`,
+    /// which drops accounts with no balance booked in the last week.
+    func unsharedAccounts(of synced: [Account]) async -> (missing: [Account], visibleCount: Int)? {
+        guard !isSimulator, !synced.isEmpty else { return nil }
+        guard await accessStatus() == .authorized else { return nil }
+        do {
+            let visible = Set(try await fetchAccounts().map { $0.id.uuidString })
+            return (synced.filter { !visible.contains($0.id) }, visible.count)
+        } catch {
+            print("unsharedAccounts: fetchAccounts failed: \(error.localizedDescription)")
+            return nil
+        }
     }
     
     /// Lightweight result returned by `fetchWalletMetadata` — just the bits
