@@ -643,7 +643,7 @@ struct MainView: View {
             Label("Wallet Isn't Sharing \(names)", systemImage: "wallet.bifold")
                 .font(.headline)
                 .foregroundStyle(.orange)
-            Text("Wallet access is on, but iOS isn't giving Lunch Sync \(names), so nothing new from it will sync to Lunch Money. Turn it back on for Lunch Sync in Settings, or deselect it here if you no longer use it.")
+            Text("Wallet access is on, but iOS isn't giving Lunch Sync \(names), so nothing new from it will sync to Lunch Money. Turn it back on for Lunch Sync in Settings. If you moved to a new iPhone, select it again under Wallet Accounts. If you no longer use it, deselect it there.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

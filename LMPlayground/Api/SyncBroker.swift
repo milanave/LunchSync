@@ -172,9 +172,24 @@ class SyncBroker {
             let accounts = getSyncedAccounts()
             
             addLog(prefix: prefix, message: "got accounts: \(accounts.count) to sync", level: 2)
-            
-            
-            
+
+            // An empty fetch is normal, unless Wallet has stopped sharing the
+            // accounts being synced: that looks identical and never errors.
+            // Runs before the fetch below because transactions are matched to
+            // accounts by ID, so a re-linked account has to carry its new ID
+            // before this run's transactions are filtered.
+            if let check = await appleWallet.unsharedAccounts(of: accounts) {
+                var missing = check.missing
+                if !missing.isEmpty {
+                    missing = relinkMovedAccounts(missing, visible: check.visible, prefix: prefix)
+                }
+                let names = missing.map { $0.name }
+                if !names.isEmpty {
+                    addLog(prefix: prefix, message: "Wallet isn't sharing \(names.count) of \(accounts.count) synced accounts (\(names.joined(separator: ", "))); FinanceKit returned \(check.visible.count) accounts", level: 1)
+                }
+                WalletFetchStatus.recordUnshared(names)
+            }
+
             var newTransactions: [Transaction] = []
             if let _ = preFetchedWalletData {
                 addLog(prefix: prefix, message: "preFetchedWalletData provided, (transactions:  \(preFetchedWalletData!.transactions.count), accounts: \(preFetchedWalletData!.accounts.count))", level: 2)
@@ -183,16 +198,6 @@ class SyncBroker {
             } else {
                 newTransactions = try await appleWallet.refreshWalletTransactionsForAccounts(accounts: accounts, logPrefix: prefix)
                 addLog(prefix: prefix, message: "found \(newTransactions.count) transactions to sync", level: 2)
-            }
-
-            // An empty fetch is normal, unless Wallet has stopped sharing the
-            // accounts being synced: that looks identical and never errors.
-            if let check = await appleWallet.unsharedAccounts(of: accounts) {
-                let names = check.missing.map { $0.name }
-                if !names.isEmpty {
-                    addLog(prefix: prefix, message: "Wallet isn't sharing \(names.count) of \(accounts.count) synced accounts (\(names.joined(separator: ", "))); FinanceKit returned \(check.visibleCount) accounts", level: 1)
-                }
-                WalletFetchStatus.recordUnshared(names)
             }
 
             // always import Apple MCC codes/categories, so we'll have them if the user enabled this feature later
@@ -379,6 +384,74 @@ class SyncBroker {
     
     
     
+    /// Re-links synced accounts whose FinanceKit ID changed, and returns the
+    /// ones still missing.
+    ///
+    /// Restoring onto a new iPhone can give some accounts new IDs (feedback
+    /// ca50815b: Savings and Apple Cash changed, Apple Card didn't). Everything
+    /// is matched by `Account.id`, so the old row quietly stops syncing while
+    /// the account shows up again as a new, unselected row. A missing account is
+    /// moved to the new ID when exactly one visible account has the same name
+    /// and type and no synced account already uses it. A leftover unselected row
+    /// for that ID is deleted, unless it's linked to a different Lunch Money
+    /// account, in which case nothing is changed.
+    func relinkMovedAccounts(_ missing: [Account], visible: [VisibleWalletAccount], prefix: String) -> [Account] {
+        func key(_ name: String) -> String {
+            name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let syncedIDs = Set(getSyncedAccounts().map(\.id))
+        let free = visible.filter { !syncedIDs.contains($0.id) }
+
+        var candidateFor: [ObjectIdentifier: VisibleWalletAccount] = [:]
+        var claims: [String: Int] = [:]
+        for account in missing {
+            let matches = free.filter {
+                key($0.name) == key(account.name)
+                    && (account.accountType.isEmpty || $0.type == account.accountType)
+            }
+            if matches.count == 1, let match = matches.first {
+                candidateFor[ObjectIdentifier(account)] = match
+                claims[match.id, default: 0] += 1
+            }
+        }
+
+        var stillMissing: [Account] = []
+        var changed = false
+        for account in missing {
+            guard let match = candidateFor[ObjectIdentifier(account)], claims[match.id] == 1 else {
+                stillMissing.append(account)
+                continue
+            }
+            let newID = match.id
+            let leftovers = (try? modelContext.fetch(FetchDescriptor<Account>(
+                predicate: #Predicate { $0.id == newID }
+            ))) ?? []
+            if leftovers.contains(where: { !$0.lm_id.isEmpty && $0.lm_id != account.lm_id }) {
+                addLog(prefix: prefix, message: "Not re-linking \(account.name): its new Wallet account is linked to a different Lunch Money account", level: 1)
+                stillMissing.append(account)
+                continue
+            }
+            leftovers.forEach { modelContext.delete($0) }
+
+            let oldID = account.id
+            account.id = newID
+            if account.accountType.isEmpty {
+                account.accountType = match.type
+            }
+            changed = true
+            addLog(prefix: prefix, message: "Wallet gave \(account.name) a new account ID (\(oldID.prefix(8)) → \(newID.prefix(8))); re-linked it to Lunch Money account \(account.lm_name.isEmpty ? account.lm_id : account.lm_name)", level: 1)
+        }
+
+        if changed {
+            do {
+                try modelContext.save()
+            } catch {
+                addLog(prefix: prefix, message: "Saving re-linked accounts failed: \(error)", level: 1)
+            }
+        }
+        return stillMissing
+    }
+
     func getSyncedAccounts() -> [Account] {
         let fetchDescriptor = FetchDescriptor<Account>(
             predicate: #Predicate<Account> { account in

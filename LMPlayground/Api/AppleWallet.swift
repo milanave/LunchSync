@@ -105,6 +105,14 @@ enum WalletFetchStatus {
     }
 }
 
+/// An account FinanceKit currently returns, as `AppleWallet.unsharedAccounts(of:)`
+/// sees it. Enough to recognise a synced account whose ID changed.
+struct VisibleWalletAccount {
+    let id: String
+    let name: String
+    let type: String
+}
+
 class AppleWallet{
  
     /// Optional sink so callers that own a ModelContext (SyncBroker, the background
@@ -207,19 +215,23 @@ class AppleWallet{
         ]*/
     }
     
+    /// "Credit", "Savings" or "Cash", as stored in `Account.accountType`.
+    static func accountType(of acct: FinanceKit.Account) -> String {
+        if acct.liabilityAccount != nil {
+            return "Credit"
+        } else if acct.assetAccount?.accountDescription?.lowercased().contains("saving") == true {
+            return "Savings"
+        } else {
+            return "Cash"
+        }
+    }
+
     func getWalletAccounts() async throws -> [Account] {
         print("getWalletAccounts starting")
         var accounts: [Account] = []
         let walletAccounts: [FinanceKit.Account] = try await fetchAccounts()
         for acct in walletAccounts {
-            let accountType: String
-            if acct.liabilityAccount != nil {
-                accountType = "Credit"
-            } else if acct.assetAccount?.accountDescription?.lowercased().contains("saving") == true {
-                accountType = "Savings"
-            } else {
-                accountType = "Cash"
-            }
+            let accountType = Self.accountType(of: acct)
             print("getWalletAccounts \(acct.displayName) \(acct.id) type=\(accountType)")
             
             do {
@@ -420,12 +432,15 @@ class AppleWallet{
     /// six weeks without a sync after updating to iOS 27 (feedback e5555b31).
     /// Compares against `fetchAccounts()` rather than `getWalletAccounts()`,
     /// which drops accounts with no balance booked in the last week.
-    func unsharedAccounts(of synced: [Account]) async -> (missing: [Account], visibleCount: Int)? {
+    func unsharedAccounts(of synced: [Account]) async -> (missing: [Account], visible: [VisibleWalletAccount])? {
         guard !isSimulator, !synced.isEmpty else { return nil }
         guard await accessStatus() == .authorized else { return nil }
         do {
-            let visible = Set(try await fetchAccounts().map { $0.id.uuidString })
-            return (synced.filter { !visible.contains($0.id) }, visible.count)
+            let visible = try await fetchAccounts().map {
+                VisibleWalletAccount(id: $0.id.uuidString, name: $0.displayName, type: Self.accountType(of: $0))
+            }
+            let visibleIDs = Set(visible.map(\.id))
+            return (synced.filter { !visibleIDs.contains($0.id) }, visible)
         } catch {
             print("unsharedAccounts: fetchAccounts failed: \(error.localizedDescription)")
             return nil
