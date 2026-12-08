@@ -51,8 +51,15 @@ class Wallet :ObservableObject {
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd"
 
+        // Insert balance-less accounts if they're new so they can be listed and
+        // paired, but don't overwrite a stored or Lunch Money balance with the
+        // placeholder 0.
+        for acct in accounts where acct.balanceUnavailable {
+            replaceAccount(newAccount: acct, propertiesToUpdate: [])
+        }
+
         try await withThrowingTaskGroup(of: Void.self) { group in
-            for acct in accounts {
+            for acct in accounts where !acct.balanceUnavailable {
                 group.addTask {
                     //print("syncAccounts \(acct.name) \(acct.id) \(acct.balance)")
                     await MainActor.run {
@@ -394,6 +401,59 @@ class Wallet :ObservableObject {
         return getTransactionsWithStatus([status])
     }
     
+    /// Stages the rows picked in Import Historical Transactions and logs what
+    /// happened.
+    ///
+    /// Rows the store hasn't seen get `Transaction.historicalImportNote`, so
+    /// their first insert asks Lunch Money to skip payee/amount/date
+    /// duplicates. In feedback 77681c02, Wallet stopped sharing for two weeks.
+    /// When it came back, a 93-row import matched nothing locally or in Lunch
+    /// Money by ID, and the rows that had synced before went in a second time.
+    /// The log could not show whether the IDs had changed or the card was
+    /// paired with a different Lunch Money account, so the summary now records
+    /// the date range, the paired accounts, and the ID prefixes.
+    func stageHistoricalImport(_ selected: [Transaction]) {
+        var staged: [Transaction] = []
+        var requeued = 0
+        var unchanged = 0
+        for transaction in selected {
+            switch replaceTransaction(newTrans: transaction) {
+            case .insertedNew:
+                transaction.addHistory(note: Transaction.historicalImportNote, source: "MV")
+                staged.append(transaction)
+            case .requeued:
+                requeued += 1
+            case .unchanged:
+                unchanged += 1
+            }
+        }
+        try? modelContext.save()
+
+        var summary = "bulk import: staged \(staged.count) new, \(requeued) changed for sync; \(unchanged) of \(selected.count) selected already up to date"
+        if !staged.isEmpty {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd"
+            let dates = staged.map(\.date)
+            if let earliest = dates.min(), let latest = dates.max() {
+                summary += "; new rows dated \(formatter.string(from: earliest)) → \(formatter.string(from: latest))"
+            }
+            let synced = getSyncedAccounts()
+            let pairings = Set(staged.map(\.accountID)).sorted().map { accountID -> String in
+                guard let account = synced.first(where: { $0.id == accountID }) else {
+                    return "\(accountID.prefix(8)) → not synced"
+                }
+                let lmName = account.lm_name.isEmpty ? "?" : account.lm_name
+                return "\(account.name) (\(accountID.prefix(8))) → LM \(lmName) (\(account.lm_id.isEmpty ? "unpaired" : account.lm_id))"
+            }
+            summary += "; accounts: \(pairings.joined(separator: ", "))"
+        }
+        addLog(message: summary, level: 1)
+        if !staged.isEmpty {
+            let ids = staged.sorted { $0.date < $1.date }.map { String($0.id.prefix(8)) }
+            addLog(message: "bulk import new IDs (oldest first): \(ids.joined(separator: " "))", level: 2)
+        }
+    }
+
     func getSyncedAccounts() -> [Account] {
         let fetchDescriptor = FetchDescriptor<Account>(
             predicate: #Predicate<Account> { account in

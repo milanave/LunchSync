@@ -17,6 +17,12 @@ class Account {
     var syncBalanceOnly: Bool = false
     var accountType: String = ""
 
+    /// Set by `AppleWallet.getWalletAccounts()` when FinanceKit had no balance
+    /// for this account, so `balance` is a placeholder 0. `syncAccountBalances`
+    /// then leaves the stored balance and the Lunch Money asset alone. Not
+    /// persisted: it only describes this one fetch.
+    @Transient var balanceUnavailable: Bool = false
+
     init(id: String,
          name: String,
          balance: Double,

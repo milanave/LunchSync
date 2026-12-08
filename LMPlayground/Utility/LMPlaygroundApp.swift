@@ -142,6 +142,9 @@ class AppDelegate: NSObject, UIApplicationDelegate {
                     let context = Persistence.shared.mainContext
                     let syncBroker = SyncBroker(context: context, logPrefix: "BN")
                     let appleWallet = AppleWallet()
+                    appleWallet.logHandler = { [weak syncBroker] message, level in
+                        syncBroker?.addLog(prefix: "BN", message: message, level: level)
+                    }
                     let preFetchedWalletData = try await appleWallet.getPreFetchedWalletData(logPrefix: "BN")
                     _ = try await syncBroker.fetchTransactions(
                         prefix: "BN",

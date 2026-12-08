@@ -226,71 +226,114 @@ class AppleWallet{
         }
     }
 
+    /// Every account FinanceKit returns, with its latest balance.
+    ///
+    /// An account with no balance record at all is still returned, with
+    /// balance 0 and `balanceUnavailable` set, so it can be listed and paired;
+    /// `syncAccountBalances` leaves its stored and Lunch Money balances alone.
+    /// It used to be dropped silently, which looked exactly like the account
+    /// not being shared with the app (feedback c41a08ed, Apple Savings).
     func getWalletAccounts() async throws -> [Account] {
         print("getWalletAccounts starting")
         var accounts: [Account] = []
         let walletAccounts: [FinanceKit.Account] = try await fetchAccounts()
+
+        // Shows whether FinanceKit returned an account at all, which tells a
+        // missing balance apart from an account the user didn't share.
+        let listing = walletAccounts
+            .map { "\($0.displayName) (\(Self.accountType(of: $0)), \($0.id.uuidString.prefix(8)))" }
+            .joined(separator: ", ")
+        log("FinanceKit returned \(walletAccounts.count) account\(walletAccounts.count == 1 ? "" : "s")\(listing.isEmpty ? "" : ": \(listing)")", level: 2)
+
+        let balanceLookup = BalanceLookup(wallet: self)
         for acct in walletAccounts {
             let accountType = Self.accountType(of: acct)
             print("getWalletAccounts \(acct.displayName) \(acct.id) type=\(accountType)")
-            
+
+            let accountLabel = "\(acct.displayName) (type=\(accountType), id \(acct.id.uuidString.prefix(8)))"
+            var found: (balance: AccountBalance, source: String)?
             do {
-                let balance = try await fetchBalances(accountId: UUID(uuidString: acct.id.uuidString)!)
-                var balanceAmount: Decimal = 0
-                var accountBalanceDate: Date?
-                var balanceDetail = ""
-
-                switch balance.currentBalance {
-                case .availableAndBooked(let available, let booked):
-                    // On a liability account `booked` is the amount owed and `available`
-                    // is available credit — pushing the latter to Lunch Money reports the
-                    // headroom as the balance. Decide from the account type, not from
-                    // creditDebitIndicator: that is a *sign* field ("increases a liability
-                    // or decreases an asset"), not an account-type field, and FinanceKit
-                    // has been observed reporting it inverted on balance data
-                    // (Apple DevForums 821902). One user's card flipped it mid-day on
-                    // 2026-08-14 and their LM balance jumped from 747.17 to 14,252.83 —
-                    // the two summing to their 15,000 credit limit.
-                    if acct.liabilityAccount != nil {
-                        balanceAmount = booked.amount.amount
-                    } else {
-                        balanceAmount = (available.creditDebitIndicator == FinanceKit.CreditDebitIndicator.credit) ?
-                            booked.amount.amount : available.amount.amount
-                    }
-                    accountBalanceDate = booked.asOfDate
-                    balanceDetail = "case=availableAndBooked available=\(available.amount.amount) \(available.amount.currencyCode)(\(available.creditDebitIndicator)) booked=\(booked.amount.amount) \(booked.amount.currencyCode)(\(booked.creditDebitIndicator))"
-                case .available(let available):
-                    balanceAmount = available.amount.amount
-                    accountBalanceDate = available.asOfDate
-                    balanceDetail = "case=available available=\(available.amount.amount) \(available.amount.currencyCode)(\(available.creditDebitIndicator))"
-                case .booked(let booked):
-                    balanceAmount = booked.amount.amount
-                    accountBalanceDate = booked.asOfDate
-                    balanceDetail = "case=booked booked=\(booked.amount.amount) \(booked.amount.currencyCode)(\(booked.creditDebitIndicator))"
-                @unknown default:
-                    balanceDetail = "case=unknown"
+                found = try await balanceLookup.latest(for: acct.id)
+                if found == nil {
+                    log("Wallet account \(accountLabel) has no balance in FinanceKit, neither booked in the last 7 days nor anywhere in its history; listing it without a balance, and its Lunch Money balance won't be updated", level: 1)
                 }
+            } catch {
+                log("Wallet account \(accountLabel): balance lookup failed (\(error.localizedDescription)); listing it without a balance, and its Lunch Money balance won't be updated", level: 1)
+            }
 
-                log("balance \(acct.displayName) type=\(accountType) \(balanceDetail) chosen=\(balanceAmount)", level: 2)
-                
+            guard let found else {
                 let newAccount = Account(
                     id: acct.id.uuidString,
                     name: acct.displayName,
-                    balance: (balanceAmount as NSDecimalNumber?)?.doubleValue ?? 0.0,
+                    balance: 0.0,
                     lm_id: "",
                     lm_name: "",
                     available: 0.0,
                     currency: "USD",
                     institution_name: acct.institutionName,
                     institution_id: acct.id.uuidString,
-                    lastUpdated: accountBalanceDate ?? Date(),
+                    lastUpdated: Date(),
                     sync: false,
                     accountType: accountType
                 )
+                newAccount.balanceUnavailable = true
                 accounts.append(newAccount)
-            } catch {
-                print("getWalletAccounts balance error for \(acct.displayName): \(error.localizedDescription)")
+                continue
             }
+            let (balance, source) = found
+
+            var balanceAmount: Decimal = 0
+            var accountBalanceDate: Date?
+            var balanceDetail = ""
+
+            switch balance.currentBalance {
+            case .availableAndBooked(let available, let booked):
+                // On a liability account `booked` is the amount owed and `available`
+                // is available credit — pushing the latter to Lunch Money reports the
+                // headroom as the balance. Decide from the account type, not from
+                // creditDebitIndicator: that is a *sign* field ("increases a liability
+                // or decreases an asset"), not an account-type field, and FinanceKit
+                // has been observed reporting it inverted on balance data
+                // (Apple DevForums 821902). One user's card flipped it mid-day on
+                // 2026-08-14 and their LM balance jumped from 747.17 to 14,252.83 —
+                // the two summing to their 15,000 credit limit.
+                if acct.liabilityAccount != nil {
+                    balanceAmount = booked.amount.amount
+                } else {
+                    balanceAmount = (available.creditDebitIndicator == FinanceKit.CreditDebitIndicator.credit) ?
+                        booked.amount.amount : available.amount.amount
+                }
+                accountBalanceDate = booked.asOfDate
+                balanceDetail = "case=availableAndBooked available=\(available.amount.amount) \(available.amount.currencyCode)(\(available.creditDebitIndicator)) booked=\(booked.amount.amount) \(booked.amount.currencyCode)(\(booked.creditDebitIndicator))"
+            case .available(let available):
+                balanceAmount = available.amount.amount
+                accountBalanceDate = available.asOfDate
+                balanceDetail = "case=available available=\(available.amount.amount) \(available.amount.currencyCode)(\(available.creditDebitIndicator))"
+            case .booked(let booked):
+                balanceAmount = booked.amount.amount
+                accountBalanceDate = booked.asOfDate
+                balanceDetail = "case=booked booked=\(booked.amount.amount) \(booked.amount.currencyCode)(\(booked.creditDebitIndicator))"
+            @unknown default:
+                balanceDetail = "case=unknown"
+            }
+
+            log("balance \(acct.displayName) type=\(accountType) \(balanceDetail) chosen=\(balanceAmount) source=\(source)\(accountBalanceDate.map { " asOf=\($0.formatted(.iso8601.year().month().day()))" } ?? "")", level: 2)
+
+            let newAccount = Account(
+                id: acct.id.uuidString,
+                name: acct.displayName,
+                balance: (balanceAmount as NSDecimalNumber?)?.doubleValue ?? 0.0,
+                lm_id: "",
+                lm_name: "",
+                available: 0.0,
+                currency: "USD",
+                institution_name: acct.institutionName,
+                institution_id: acct.id.uuidString,
+                lastUpdated: accountBalanceDate ?? Date(),
+                sync: false,
+                accountType: accountType
+            )
+            accounts.append(newAccount)
         }
         print("getWalletAccounts returning \(accounts.count) accounts")
         return accounts
@@ -431,7 +474,7 @@ class AppleWallet{
     /// for it and every sync quietly finds zero transactions; one user went
     /// six weeks without a sync after updating to iOS 27 (feedback e5555b31).
     /// Compares against `fetchAccounts()` rather than `getWalletAccounts()`,
-    /// which drops accounts with no balance booked in the last week.
+    /// which also runs balance queries this check doesn't need.
     func unsharedAccounts(of synced: [Account]) async -> (missing: [Account], visible: [VisibleWalletAccount])? {
         guard !isSimulator, !synced.isEmpty else { return nil }
         guard await accessStatus() == .authorized else { return nil }
@@ -810,7 +853,7 @@ class AppleWallet{
         return transactionsFound
     }
     
-    private func balanceAsOfDate(_ balance: AccountBalance) -> Date {
+    private static func balanceAsOfDate(_ balance: AccountBalance) -> Date {
         switch balance.currentBalance {
         case .availableAndBooked(_, let booked):    return booked.asOfDate
         case .available(let available):             return available.asOfDate
@@ -819,15 +862,70 @@ class AppleWallet{
         }
     }
 
-    private func fetchBalances(accountId: UUID) async throws -> AccountBalance {
-        let startDate = Calendar.current.date(byAdding: .day, value: -7, to: Date())!
-        let query = AccountBalanceQuery(sortDescriptors: [], predicate: AccountBalanceQuery.predicate(bookedSince: startDate), limit: 100, offset: 0)
-        let balances = try await FinanceStore.shared.accountBalances(query: query).filter { $0.accountID == accountId }
-        guard let latest = balances.max(by: { balanceAsOfDate($0) < balanceAsOfDate($1) }) else {
-            throw NSError(domain: "FetchBalances", code: -1, userInfo: [NSLocalizedDescriptionKey: "No balance found"])
+    /// Finds each account's latest balance during one `getWalletAccounts()`
+    /// run, with at most two FinanceKit queries however many accounts there
+    /// are.
+    ///
+    /// The first query is the usual one: balances booked in the last 7 days.
+    /// It used to be capped at 100 rows across *all* accounts with no sort
+    /// order, so a busy account could crowd the others out. And
+    /// `bookedSince` can't match a balance that has only an available leg.
+    /// Accounts it misses fall back to one unfiltered query over the full
+    /// balance history, run only when needed, keeping the newest record by
+    /// as-of date.
+    private final class BalanceLookup {
+        private unowned let wallet: AppleWallet
+        private var recent: [UUID: [AccountBalance]]?
+        private var history: [UUID: [AccountBalance]]?
+        private var historyError: Error?
+
+        init(wallet: AppleWallet) {
+            self.wallet = wallet
         }
-        print("fetchBalances: \(accountId) \(balanceAsOfDate(latest)) \(latest.currentBalance)")
-        return latest
+
+        /// The account's latest balance and which query found it, or nil when
+        /// FinanceKit has no balance for it at all. Throws only when the
+        /// history query this account needed failed.
+        func latest(for accountID: UUID) async throws -> (balance: AccountBalance, source: String)? {
+            if recent == nil {
+                let since = Calendar.current.date(byAdding: .day, value: -7, to: Date())!
+                let query = AccountBalanceQuery(predicate: AccountBalanceQuery.predicate(bookedSince: since))
+                do {
+                    let balances = try await FinanceStore.shared.accountBalances(query: query)
+                    recent = Dictionary(grouping: balances, by: \.accountID)
+                    print("BalanceLookup: \(balances.count) balances booked in the last 7 days")
+                } catch {
+                    // Still worth trying the history query below.
+                    wallet.log("FinanceKit 7-day balance query failed (\(error.localizedDescription)); falling back to the full balance history", level: 1)
+                    recent = [:]
+                }
+            }
+            if let latest = Self.newest(recent?[accountID]) {
+                return (latest, "recent")
+            }
+
+            if history == nil {
+                do {
+                    let balances = try await FinanceStore.shared.accountBalances(query: AccountBalanceQuery())
+                    history = Dictionary(grouping: balances, by: \.accountID)
+                    wallet.log("balance history fallback: \(balances.count) balance records across \(history?.count ?? 0) accounts", level: 2)
+                } catch {
+                    historyError = error
+                    history = [:]
+                }
+            }
+            if let error = historyError {
+                throw error
+            }
+            if let latest = Self.newest(history?[accountID]) {
+                return (latest, "history")
+            }
+            return nil
+        }
+
+        private static func newest(_ balances: [AccountBalance]?) -> AccountBalance? {
+            balances?.max { AppleWallet.balanceAsOfDate($0) < AppleWallet.balanceAsOfDate($1) }
+        }
     }
     
     private func fetchTransactions() {

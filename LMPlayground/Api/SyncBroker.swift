@@ -257,7 +257,8 @@ class SyncBroker {
             }
             try await syncAccountBalances(accounts: accountsToUpdate)
             for acct in accountsToUpdate {
-                addLog(prefix: prefix, message: "sync account: \(acct.name) \(CurrencyFormatter.shared.format(acct.balance))", level: 2)
+                let balanceText = acct.balanceUnavailable ? "no balance from Wallet, not updated" : CurrencyFormatter.shared.format(acct.balance)
+                addLog(prefix: prefix, message: "sync account: \(acct.name) \(balanceText)", level: 2)
             }
             
             // get number of unmapped categories
@@ -997,34 +998,52 @@ class SyncBroker {
         addLog(message: "syncing \(toCreate.count) new (server-side external_id dedupe) and \(toUpdate.count) changed transactions", level: 2)
 
         var recovered = 0
+        var skippedAsLikelyDuplicate = 0
         var rejected = 0
         var finished = false
         defer {
             // One level-1 line per run so exported logs show what happened,
             // even for runs that abort partway (e.g. persistent rate limiting).
-            let created = toCreate.filter { $0.sync == .complete }.count
+            let created = toCreate.filter { $0.sync == .complete }.count - skippedAsLikelyDuplicate
             let updated = toUpdate.filter { $0.local.sync == .complete }.count
             let failed = pendingTransactions.filter { $0.sync == .never }.count
             let requests = API.requestCount - requestsBefore
-            addLog(message: "sync run \(finished ? "complete" : "aborted") (v2): \(created) synced, \(updated) updated, \(recovered) matched existing by external id, \(rejected) rejected by LM, \(failed) failed, \(requests) API requests, \(Self.elapsed(since: runStart))", level: 1)
+            addLog(message: "sync run \(finished ? "complete" : "aborted") (v2): \(created) synced, \(updated) updated, \(recovered) matched existing by external id, \(skippedAsLikelyDuplicate) skipped as payee/amount/date duplicates, \(rejected) rejected by LM, \(failed) failed, \(requests) API requests, \(Self.elapsed(since: runStart))", level: 1)
         }
 
-        let batchCount = (toCreate.count + Self.createBatchSize - 1) / Self.createBatchSize
+        // Rows staged by Import Historical Transactions go up in their own
+        // batches with Skip duplicates forced on, so Lunch Money also drops
+        // rows matching an existing payee/amount/date. A re-import can carry
+        // FinanceKit IDs that the external_id dedupe has never seen
+        // (feedback 77681c02). Everyday syncs keep the user's setting: their
+        // IDs are reliable, and two identical charges on one day are real.
+        let fromHistoricalImport = toCreate.filter { $0.awaitingFirstSyncFromHistoricalImport }
+        let everydayRows = toCreate.filter { !$0.awaitingFirstSyncFromHistoricalImport }
+        var batches: [(rows: [Transaction], skipDuplicates: Bool)] = []
+        for (rows, skipDuplicates) in [(everydayRows, settings.skipDuplicates), (fromHistoricalImport, true)] {
+            var start = 0
+            while start < rows.count {
+                let end = min(start + Self.createBatchSize, rows.count)
+                batches.append((Array(rows[start..<end]), skipDuplicates))
+                start = end
+            }
+        }
+
+        let batchCount = batches.count
         if !toCreate.isEmpty {
             addLog(message: "inserting \(toCreate.count) transactions in \(batchCount) batch\(batchCount == 1 ? "" : "es") of up to \(Self.createBatchSize), status=\(settings.importAsCleared ? "cleared" : "uncleared")", level: 2)
+        }
+        if !fromHistoricalImport.isEmpty {
+            addLog(message: "\(fromHistoricalImport.count) of them came from Import Historical Transactions and are sent with Skip duplicates on", level: 2)
         }
 
         // Rows Lunch Money reported as external_id duplicates: the id is
         // adopted immediately, the values are pushed in the update phase.
         var followUpUpdates: [(local: Transaction, remoteId: Int, remoteAssetId: Int?)] = []
 
-        var chunkIndex = 0
-        var chunkStart = 0
-        while chunkStart < toCreate.count {
-            let chunk = Array(toCreate[chunkStart..<min(chunkStart + Self.createBatchSize, toCreate.count)])
-            chunkStart += chunk.count
-            chunkIndex += 1
-            let batchLabel = "batch \(chunkIndex)/\(batchCount)"
+        for (offset, batch) in batches.enumerated() {
+            let chunk = batch.rows
+            let batchLabel = "batch \(offset + 1)/\(batchCount)\(batch.skipDuplicates && !settings.skipDuplicates ? " (historical import)" : "")"
 
             progressCallback(SafeSyncProgress(
                 current: current,
@@ -1041,7 +1060,7 @@ class SyncBroker {
                     try await API.createTransactions(
                         transactions: requests,
                         applyRules: settings.applyRules,
-                        skipDuplicates: settings.skipDuplicates,
+                        skipDuplicates: batch.skipDuplicates,
                         checkForRecurring: nil, // does not exist on v2
                         skipBalanceUpdate: settings.skipBalanceUpdate
                     )
@@ -1083,6 +1102,7 @@ class SyncBroker {
                             // don't adopt that id — mirrors the v1 outcome.
                             transaction.sync = .complete
                             transaction.addHistory(note: "Skipped by Lunch Money as duplicate (payee/amount/date)", source: logPrefix)
+                            skippedAsLikelyDuplicate += 1
                         }
                     } else {
                         // No outcome reported for this row; leave it .pending
@@ -1101,7 +1121,7 @@ class SyncBroker {
                 // chunk with nothing inserted. Fall back to one-at-a-time so a
                 // single bad transaction can't take down the other 499.
                 addLog(message: "\(batchLabel): batch insert failed after \(Self.elapsed(since: batchStart)) (\(error.localizedDescription)), retrying chunk individually", level: 2)
-                let deduped = try await createIndividually(chunk, label: batchLabel, settings: settings, dateFormatter: dateFormatter) { message in
+                let deduped = try await createIndividually(chunk, label: batchLabel, settings: settings, skipDuplicates: batch.skipDuplicates, dateFormatter: dateFormatter) { message in
                     progressCallback(SafeSyncProgress(current: current, total: total, status: message))
                 }
                 for transaction in deduped {
@@ -1371,6 +1391,7 @@ class SyncBroker {
         _ transactions: [Transaction],
         label: String,
         settings: SyncSettings,
+        skipDuplicates: Bool? = nil,
         dateFormatter: DateFormatter,
         status: (String) -> Void
     ) async throws -> [Transaction] {
@@ -1388,7 +1409,7 @@ class SyncBroker {
                         try await API.createTransactions(
                             transactions: [request],
                             applyRules: settings.applyRules,
-                            skipDuplicates: settings.skipDuplicates,
+                            skipDuplicates: skipDuplicates ?? settings.skipDuplicates,
                             checkForRecurring: settings.checkForRecurring,
                             skipBalanceUpdate: settings.skipBalanceUpdate
                         )
@@ -1409,10 +1430,14 @@ class SyncBroker {
                             createdCount += 1
                         }
                     } else {
-                        // No id and no error: LM deduped it against an existing
-                        // transaction with the same external_id.
+                        // No id and no error: LM deduped it, against an existing
+                        // external_id or (Skip duplicates) payee/amount/date.
+                        let heuristic = (response.skippedDuplicates ?? []).contains { $0.reason == .duplicatePayeeAmountDate }
                         transaction.sync = .complete
-                        transaction.addHistory(note: "Synced to LM", source: logPrefix)
+                        transaction.addHistory(
+                            note: heuristic ? "Skipped by Lunch Money as duplicate (payee/amount/date)" : "Synced to LM",
+                            source: logPrefix
+                        )
                         needIdResolution.append(transaction)
                     }
                     break
@@ -1453,6 +1478,13 @@ class SyncBroker {
         
         for acct in accounts {
             //print("syncAccounts \(acct.name) \(acct.id) \(acct.balance)")
+            guard !acct.balanceUnavailable else {
+                // Insert it if it's new so it can be listed and paired, but
+                // don't overwrite a stored or Lunch Money balance with the
+                // placeholder 0.
+                replaceAccount(newAccount: acct, propertiesToUpdate: [])
+                continue
+            }
             replaceAccount(newAccount: acct, propertiesToUpdate: ["balance", "lastUpdated"])
             updateAccountBalance(accountId: acct.id, balance: acct.balance, lastUpdated: acct.lastUpdated)
 

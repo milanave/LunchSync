@@ -93,6 +93,22 @@ class Transaction: Identifiable {
         histories?.append(history)
     }
 
+    /// History note on rows that Import Historical Transactions added to the
+    /// store. Their first insert asks Lunch Money to skip payee/amount/date
+    /// duplicates, because a re-import can carry FinanceKit IDs that don't
+    /// match what was synced earlier (feedback 77681c02).
+    static let historicalImportNote = "Staged by Import Historical Transactions"
+
+    /// True while the historical-import note is still the newest history entry
+    /// and the row has no Lunch Money id, meaning no sync has handled it yet.
+    /// Any sync outcome adds a later entry, so this turns off after the first
+    /// attempt. A tie or a missing note fails safe: the row goes up as usual.
+    var awaitingFirstSyncFromHistoricalImport: Bool {
+        guard lm_id.isEmpty,
+              let latest = histories?.max(by: { $0.date < $1.date }) else { return false }
+        return latest.note == Self.historicalImportNote
+    }
+
     /// Re-encode the stored wallet metadata JSON so `wallet.is_pending`
     /// matches `isPending`. Call after flipping the pending flag. No-op when
     /// there's no stored metadata or the flag already agrees.
