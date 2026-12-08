@@ -173,7 +173,7 @@ struct MainView: View {
                     await refreshWalletAccess()
                     //refreshWalletTransactions()
                     await setIsTestFlight()
-                    await feedbackService.refresh()
+                    await refreshFeedback()
                 }
 
             }
@@ -184,7 +184,7 @@ struct MainView: View {
             .task {
                 refreshView()
                 await refreshWalletAccess()
-                await feedbackService.refresh()
+                await refreshFeedback()
             }
             .navigationTitle("Lunch Sync")
             .toolbar {
@@ -251,7 +251,7 @@ struct MainView: View {
                     FeedbackScreenSnapshot.shared.clear()
                     // Threads read inside the sheet clear their unread flag
                     // server-side; resync so the header dot matches.
-                    Task { await feedbackService.refresh() }
+                    Task { await refreshFeedback() }
                 }
             }
         }.navigationTitle("Lunch Sync")
@@ -268,10 +268,15 @@ struct MainView: View {
             // Support replies land while we're backgrounded; the header dot is
             // only as fresh as the last list_conversations call, and .task
             // above runs once per view lifetime. Re-poll on every foreground.
-            Task { await feedbackService.refresh() }
+            Task { await refreshFeedback() }
         }
         .onChange(of: refreshTrigger) { _, _ in
             refreshView()
+        }
+        .onChange(of: feedbackService.unreadCount) { _, _ in
+            // Threads opened or archived in the sheet change the count
+            // without a refresh from here.
+            storeFeedbackUnreadCount()
         }
         .alert("Background Delivery Is Now On", isPresented: $backgroundDeliveryNoticePending) {
             Button("OK", role: .cancel) {}
@@ -1068,13 +1073,37 @@ struct MainView: View {
     }
 
     // MARK: utility functions
+    /// Pulls the feedback list and mirrors its unread count into the app
+    /// icon badge. Use this rather than calling `feedbackService.refresh()`
+    /// directly so the icon can't drift from the help button's dot.
+    private func refreshFeedback() async {
+        await feedbackService.refresh()
+        storeFeedbackUnreadCount()
+    }
+
+    /// Caches the unread count in the app group, where SyncBroker (also run by
+    /// the background extension, which never talks to the feedback server)
+    /// reads it when it sets the badge, then re-applies the badge. Skipped
+    /// after a failed refresh: the service's count is still 0 if nothing has
+    /// loaded yet, and that must not wipe a reply cached by an earlier launch.
+    private func storeFeedbackUnreadCount() {
+        guard feedbackService.hasLoadedOnce, feedbackService.lastError == nil else { return }
+        let defaults = UserDefaults(suiteName: LMAPIVersion.appGroupSuiteName) ?? .standard
+        let unread = feedbackService.unreadCount
+        guard defaults.integer(forKey: SyncBroker.feedbackUnreadCountKey) != unread else { return }
+        defaults.set(unread, forKey: SyncBroker.feedbackUnreadCountKey)
+        updateBadgeCount()
+    }
+
     private func updateBadgeCount() {
         let finalPendingCount = wallet.getTransactionsWithStatus(.pending).count
         let fetchDescriptor = FetchDescriptor<TrnCategory>(
             predicate: #Predicate<TrnCategory> { $0.lm_id == "" }
         )
         let uncategorizedCount = (try? modelContext.fetch(fetchDescriptor).count) ?? 0
-        let count = finalPendingCount + (categorize_incoming ? uncategorizedCount : 0)
+        let count = finalPendingCount
+            + (categorize_incoming ? uncategorizedCount : 0)
+            + SyncBroker.feedbackUnreadCount
         //print("MainView: Setting badge count to \(count)")
         UNUserNotificationCenter.current().setBadgeCount(count) { error in
             if let error = error {

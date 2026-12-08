@@ -64,6 +64,18 @@ class SyncBroker {
     /// once the user has been to the category screen.
     static let invalidCategoryMappingCountKey = "invalid_category_mapping_count"
 
+    /// Key in the shared app-group defaults holding the number of Help &
+    /// Feedback conversations with an unread reply, as of the app's last
+    /// `FeedbackService.refresh()`. The background extension can't reach the
+    /// feedback server, so every badge writer adds this cached count on top of
+    /// its own pending/unmapped total to keep the reply visible on the icon.
+    static let feedbackUnreadCountKey = "feedback_unread_count"
+
+    static var feedbackUnreadCount: Int {
+        let defaults = UserDefaults(suiteName: LMAPIVersion.appGroupSuiteName) ?? .standard
+        return max(0, defaults.integer(forKey: feedbackUnreadCountKey))
+    }
+
     /// A 4xx from Lunch Money means the request itself is wrong, so the same
     /// bytes get rejected on every attempt — retrying only burns the sync
     /// window. A backlog of transactions carrying a category id LM rejects
@@ -469,8 +481,9 @@ class SyncBroker {
     }
     
     private func updateBadgeCounts(count: Int){
-        print("updateBadgeCounts: \(count)")        
-        UNUserNotificationCenter.current().setBadgeCount(count) { error in
+        let total = count + Self.feedbackUnreadCount
+        print("updateBadgeCounts: \(count) + feedback unread = \(total)")
+        UNUserNotificationCenter.current().setBadgeCount(total) { error in
             if let error = error {
                 print("Error setting badge count: \(error)")
             }
