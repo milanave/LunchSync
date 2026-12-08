@@ -70,6 +70,10 @@ platform :ios do
         skip_package_ipa: true,
         archive_path: ARCHIVE_PATH,
         clean: true,
+        # The archive signs with development profiles; without these Xcode
+        # can't fetch one that's missing locally and falls back to the
+        # wildcard profile, which lacks the extension's entitlements.
+        xcargs: export_xcargs,
       )
       patch_build_machine_os!(ARCHIVE_PATH)
       build_app(
@@ -90,6 +94,7 @@ platform :ios do
         export_method: "app-store",
         export_options: export_options,
         export_xcargs: export_xcargs,
+        xcargs: export_xcargs,
         clean: true,
         output_directory: "build",
       )
@@ -133,6 +138,10 @@ platform :ios do
         skip_package_ipa: true,
         archive_path: ARCHIVE_PATH,
         clean: true,
+        # The archive signs with development profiles; without these Xcode
+        # can't fetch one that's missing locally and falls back to the
+        # wildcard profile, which lacks the extension's entitlements.
+        xcargs: export_xcargs,
       )
       patch_build_machine_os!(ARCHIVE_PATH)
       build_app(
@@ -153,6 +162,7 @@ platform :ios do
         export_method: "app-store",
         export_options: export_options,
         export_xcargs: export_xcargs,
+        xcargs: export_xcargs,
         clean: true,
         output_directory: "build",
       )
