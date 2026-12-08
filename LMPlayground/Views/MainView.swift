@@ -708,25 +708,13 @@ struct MainView: View {
             FeedbackScreenSnapshot.shared.capture()
             showingHelpSheet = true
         } label: {
-            Label {
-                Text("Help & Feedback")
-            } icon: {
-                // The dot is an overlay *on the symbol* rather than a
-                // sibling in a ZStack: as a sibling the toolbar's glass
-                // pass draws the symbol back over it and the dot reads
-                // as if it were behind the icon.
-                Image(systemName: "questionmark.bubble")
-                    .overlay(alignment: .topTrailing) {
-                        if feedbackService.unreadCount > 0 {
-                            Circle()
-                                .fill(Color.red)
-                                .frame(width: 9, height: 9)
-                                .offset(x: 4, y: -4)
-                                .allowsHitTesting(false)
-                        }
-                    }
-            }
+            Label("Help & Feedback", systemImage: "questionmark.bubble")
         }
+        // The system toolbar badge, like Wallet Categories: a hand-drawn
+        // overlay on the symbol never draws on iOS 27, so an unread support
+        // reply lit the app icon badge but left this icon bare. A count of 0
+        // hides it.
+        .badge(feedbackService.unreadCount)
         .accessibilityLabel(
             feedbackService.unreadCount > 0
                 ? "Help & Feedback, \(feedbackService.unreadCount) unread"
