@@ -76,6 +76,31 @@ class SyncBroker {
         return max(0, defaults.integer(forKey: feedbackUnreadCountKey))
     }
 
+    /// The full app-icon badge: pending transactions, plus categories that
+    /// still need mapping (when categorize_incoming is on), plus unread
+    /// feedback replies. Same sum the sync run and MainView apply, for callers
+    /// that have only a context (the feedback-reply push handler).
+    @MainActor
+    static func applyAppBadge(context: ModelContext) {
+        let pendingStatus = Transaction.SyncStatus.pending.rawValue
+        let pending = (try? context.fetchCount(FetchDescriptor<Transaction>(
+            predicate: #Predicate<Transaction> { $0.syncStatus == pendingStatus }
+        ))) ?? 0
+        let defaults = UserDefaults(suiteName: LMAPIVersion.appGroupSuiteName) ?? .standard
+        let categorizeIncoming = defaults.object(forKey: "categorize_incoming") as? Bool ?? true
+        let uncategorized = categorizeIncoming
+            ? ((try? context.fetchCount(FetchDescriptor<TrnCategory>(
+                predicate: #Predicate<TrnCategory> { $0.lm_id == "" }
+              ))) ?? 0)
+            : 0
+        let total = pending + uncategorized + feedbackUnreadCount
+        UNUserNotificationCenter.current().setBadgeCount(total) { error in
+            if let error = error {
+                print("Error setting badge count: \(error)")
+            }
+        }
+    }
+
     /// A 4xx from Lunch Money means the request itself is wrong, so the same
     /// bytes get rejected on every attempt — retrying only burns the sync
     /// window. A backlog of transactions carrying a category id LM rejects

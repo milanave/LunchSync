@@ -258,6 +258,8 @@ struct MainView: View {
         .onAppear {
             checkApiToken()
             checkAnnouncements()
+            // Cold launch from a tapped support-reply notification.
+            openHelpFeedbackFromNotification()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             refreshView()
@@ -272,6 +274,9 @@ struct MainView: View {
         }
         .onChange(of: refreshTrigger) { _, _ in
             refreshView()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openHelpFeedback)) { _ in
+            openHelpFeedbackFromNotification()
         }
         .onChange(of: feedbackService.unreadCount) { _, _ in
             // Threads opened or archived in the sheet change the count
@@ -1093,6 +1098,16 @@ struct MainView: View {
         guard defaults.integer(forKey: SyncBroker.feedbackUnreadCountKey) != unread else { return }
         defaults.set(unread, forKey: SyncBroker.feedbackUnreadCountKey)
         updateBadgeCount()
+    }
+
+    /// Opens Help & Feedback if a support-reply notification was tapped.
+    /// Driven by a flag as well as the notification so a tap that launched the
+    /// app (before this view existed) still lands here.
+    private func openHelpFeedbackFromNotification() {
+        guard NotificationDelegate.pendingOpenHelpFeedback else { return }
+        NotificationDelegate.pendingOpenHelpFeedback = false
+        showingHelpSheet = true
+        Task { await refreshFeedback() }
     }
 
     private func updateBadgeCount() {

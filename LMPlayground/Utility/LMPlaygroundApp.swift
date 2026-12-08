@@ -8,6 +8,9 @@ import InAppSupport
 
 extension Notification.Name {
     static let pendingTransactionsChanged = Notification.Name("pendingTransactionsChanged")
+    /// Posted when the user taps a support-reply notification; MainView opens
+    /// the Help & Feedback sheet.
+    static let openHelpFeedback = Notification.Name("openHelpFeedback")
 }
 
 
@@ -46,12 +49,23 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         completionHandler([.banner, .sound, .badge])
     }
     
+    /// Set when a support-reply notification is tapped before MainView is on
+    /// screen (cold launch from the notification); MainView consumes it on
+    /// appear. Main-thread only.
+    static var pendingOpenHelpFeedback = false
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        // Handle notification response when user taps notification
+        // A tapped support reply opens Help & Feedback.
+        if FeedbackService.isFeedbackPush(response.notification.request.content.userInfo) {
+            DispatchQueue.main.async {
+                Self.pendingOpenHelpFeedback = true
+                NotificationCenter.default.post(name: .openHelpFeedback, object: nil)
+            }
+        }
         completionHandler()
     }
 }
@@ -118,6 +132,18 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     ) {
         print("Received silent notification in background: \(userInfo)")
 
+        // Support replies (chilltacular-api feedback server) ride their own
+        // pushes. Handle them first and return: they must never start a
+        // Wallet sync, which is what every other push here means (BN path).
+        if FeedbackService.isFeedbackPush(userInfo) {
+            let finish = OneShotCompletion(completionHandler)
+            Task { @MainActor in
+                await Self.handleFeedbackPush(userInfo)
+                finish(.newData)
+            }
+            return
+        }
+
         // This runs while the app is suspended-eligible, and the work below
         // writes to the CloudKit-backed store in the shared app group. Without
         // an assertion RunningBoard can suspend the process mid-write and kill
@@ -166,8 +192,39 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     }
     
     
+    /// Refreshes the feedback list, caches its unread count for every badge
+    /// writer (MainView, SyncBroker in the app and the extension), and re-applies
+    /// the icon badge. The push itself carries no badge: the app owns it.
+    @MainActor
+    private static func handleFeedbackPush(_ userInfo: [AnyHashable: Any]) async {
+        let service = FeedbackService.shared
+        guard await service.handleRemoteNotification(userInfo) else { return }
+        // Same guard as MainView.storeFeedbackUnreadCount(): a failed refresh
+        // must not wipe the cached count.
+        guard service.hasLoadedOnce, service.lastError == nil else { return }
+        let defaults = UserDefaults(suiteName: LMAPIVersion.appGroupSuiteName) ?? .standard
+        defaults.set(service.unreadCount, forKey: SyncBroker.feedbackUnreadCountKey)
+        // Touching the store may build the CloudKit container on a cold
+        // background wake; keep the process alive while it does (0xdead10cc).
+        try? await withBackgroundAssertion("feedbackPushBadge") {
+            SyncBroker.applyAppBadge(context: Persistence.shared.mainContext)
+        }
+    }
+
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         print("didRegisterForRemoteNotificationsWithDeviceToken")
+
+        // Support replies arrive as pushes from the feedback server, which
+        // keeps its own token list (independent of Background Sync below).
+        Task { @MainActor in
+            #if DEBUG
+            let environment: FeedbackPushEnvironment = .sandbox
+            #else
+            let environment: FeedbackPushEnvironment = .production
+            #endif
+            await FeedbackService.shared.registerPushToken(deviceToken, environment: environment)
+        }
+
         let tokenParts = deviceToken.map { data in String(format: "%02.2hhx", data) }
         let token = tokenParts.joined()
         notificationDelegate.currentDeviceToken = token
@@ -226,23 +283,22 @@ struct LMPlaygroundApp: App {
         // Set up notifications delegate first
         UNUserNotificationCenter.current().delegate = appDelegate.notificationDelegate
         
-        // Then request authorization
+        // Then request authorization. Register for remote notifications on
+        // every launch regardless of the answer and of Background Sync: the
+        // token is how support replies reach the device, and with alerts off
+        // the reply push still refreshes the badge in the background.
         Task {
             do {
                 let granted = try await UNUserNotificationCenter.current()
                     .requestAuthorization(options: [.alert, .badge, .sound])
-                
-                if granted {
-                    // Only register for remote notifications if permission was granted
-                    await MainActor.run {
-                        UIApplication.shared.registerForRemoteNotifications()
-                    }
-                    //print("Notification permission granted")
-                } else {
+                if !granted {
                     print("Notification permission denied")
                 }
             } catch {
                 print("Error requesting notification permission: \(error)")
+            }
+            await MainActor.run {
+                UIApplication.shared.registerForRemoteNotifications()
             }
         }
         
@@ -264,7 +320,11 @@ struct LMPlaygroundApp: App {
             let container = CKContainer(identifier: "iCloud.com.littlebluebug.AppleCardSync")
             guard let status = try? await container.accountStatus(), status == .available,
                   let recordID = try? await container.userRecordID() else { return }
-            supportIdentity.setAccountUserId(recordID.recordName)
+            // The push token may already be registered under the per-device
+            // fallback id (first launch); move it to the account id.
+            if supportIdentity.setAccountUserId(recordID.recordName) {
+                await FeedbackService.shared.reregisterPushToken()
+            }
         }
     }
 
